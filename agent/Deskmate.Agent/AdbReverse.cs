@@ -16,7 +16,7 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
     private readonly HashSet<string> _awakeSet = [];
     private volatile string[] _missingApp = [];
 
-    /// <summary>Connected phones that do not have the Deskmate app yet (installed from Settings, e.g. after winget / Scoop).</summary>
+    /// <summary>Connected phones that do not have the DeskMate app yet (installed from Settings, e.g. after winget / Scoop).</summary>
     public string[] MissingApp => _missingApp;
     private const string Rule = "tcp:8765";
     private string TargetRule => $"tcp:{usb?.Port ?? endpoint?.Port ?? 8765}";
@@ -61,6 +61,7 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
 #if WINDOWS
         Microsoft.Win32.SystemEvents.SessionEnding += (_, _) => MarkSessionEnding();
 #endif
+        _ = Task.Run(() => TrackDevicesAsync(ct), ct);
         while (!ct.IsCancellationRequested)
         {
             // while the session is ending nothing is started; the loop goes on, for a shutdown that is cancelled
@@ -73,7 +74,56 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
                 // a wedged adb server (every call times out, or exits -1) never recovers by itself: restart it
                 if (++_failures >= 2) { _failures = 0; RestartAdbServer(); }
             }
-            await Task.Delay(TimeSpan.FromSeconds(4), ct);
+            // A plugged-in, unplugged or newly allowed phone wakes the loop at once (TrackDevicesAsync); the timed round
+            // stays as the fallback, and for rules or keys that change without the device list changing.
+            if (await _wake.WaitAsync(_tracking ? IdleRound : PollRound, ct))
+                await Task.Delay(TimeSpan.FromMilliseconds(400), ct); // let a burst of changes (offline → device) settle
+        }
+    }
+
+    private static readonly TimeSpan PollRound = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan IdleRound = TimeSpan.FromSeconds(10);
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private volatile bool _tracking;
+
+    private void Wake()
+    {
+        try { _wake.Release(); } catch (SemaphoreFullException) { } // a round is already due
+    }
+
+    /// <summary>
+    /// Runs "adb track-devices", which prints the device list every time it changes, and wakes the main loop on each
+    /// change: a phone is handled the moment adb sees it, instead of on the next timed round. If adb is missing, or the
+    /// server is restarted (RestartAdbServer ends this client too), it starts again a few seconds later.
+    /// </summary>
+    private async Task TrackDevicesAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var adb = SessionEnding ? null : FindAdb(cfg.Get().AdbPath);
+                if (adb is not null)
+                {
+                    using var p = Process.Start(new ProcessStartInfo(adb, "track-devices")
+                    {
+                        UseShellExecute = false, CreateNoWindow = true,
+                        RedirectStandardOutput = true, RedirectStandardError = true,
+                    });
+                    if (p is not null)
+                    {
+                        using var stop = ct.Register(() => { try { p.Kill(); } catch { } });
+                        _ = p.StandardError.ReadToEndAsync(ct); // drained, so adb never blocks on a full pipe
+                        var buffer = new char[512];
+                        _tracking = true;
+                        while (await p.StandardOutput.ReadAsync(buffer, ct) > 0) Wake();
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) { log.LogDebug("adb track-devices: {Message}", ex.Message); }
+            finally { _tracking = false; }
+            try { await Task.Delay(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { return; }
         }
     }
 
@@ -114,7 +164,7 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
 
     private ScreenSynchronizer? _screenSync;
     private ScreenSynchronizer ScreenSync => LazyInitializer.EnsureInitialized(ref _screenSync,
-        () => new ScreenSynchronizer(MacSessionLock.IsLocked, ApplyScreenAsync));
+        () => new ScreenSynchronizer(SessionLock.IsLocked, ApplyScreenAsync));
 
     public Task<bool> SyncSessionAsync(CancellationToken ct, bool force = false) => ScreenSync.ReconcileAsync(_devices, ct, force);
     public Task ResetSessionAsync(CancellationToken ct) => ScreenSync.ResetAsync(ct);
@@ -189,8 +239,14 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
             if (ruled && keyed && !_missingApp.Contains(d)) continue;
             // is the app there at all? (the agent may have been installed on its own, with winget or Scoop)
             var installed = (await Adb(adb, $"-s {d} shell pm path app.deskmate.panel", ct, anyExit: true)).Contains("package:");
+            var wasMissing = _missingApp.Contains(d);
             _missingApp = installed ? _missingApp.Where(x => x != d).ToArray() : _missingApp.Union([d]).ToArray();
-            if (!installed) { Report($"{d}: the Deskmate app is not installed (Settings › General › Install the phone app)"); continue; }
+            if (!installed)
+            {
+                // said once per plugged-in phone: a second device without the app (a tablet) would otherwise log every round
+                if (!wasMissing) log.LogInformation("{Device}: the DeskMate app is not installed (Settings › General › Install the phone app)", d);
+                continue;
+            }
             if (!keyed) await ReadKeyAsync(adb, d, ct);
             if (ruled) continue;
             // the phone had a rule already: this agent restarted (its USB port changed), the phone was not plugged in now
@@ -198,7 +254,7 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
             await Adb(adb, $"-s {d} reverse {Rule} {TargetRule}", ct);
             if (restarted) { log.LogInformation("{Device}: adb reverse moved to this agent", d); continue; }
             // A newly plugged-in phone must not light up while the computer is locked.
-            if (cfg.Get().Display.FollowComputerLock && OperatingSystem.IsMacOS())
+            if (cfg.Get().Display.FollowComputerLock && SessionLock.Supported)
             {
                 await SyncSessionAsync(ct, force: true);
             }
@@ -220,7 +276,7 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
                 var r = await Adb(adb, $"-s {d} shell cmd package set-home-activity {HomeAlias}", ct, anyExit: true);
                 if (!r.Contains("Success")) continue; // the app has not enabled its home entry yet; try again shortly
                 _homeSet.Add(d);
-                log.LogInformation("{Device}: Deskmate is now the home app", d);
+                log.LogInformation("{Device}: DeskMate is now the home app", d);
             }
         }
         else _homeSet.Clear();
@@ -264,7 +320,7 @@ public sealed class AdbReverse(ConfigStore cfg, ILogger<AdbReverse> log, AgentEn
         }
         usb.Forget(d);
         if (!_oldApp.Add(d)) return;
-        log.LogWarning("{Device}: the Deskmate app on the phone is too old for this agent's USB connection; update it from the settings page", d);
+        log.LogWarning("{Device}: the DeskMate app on the phone is too old for this agent's USB connection; update it from the settings page", d);
         // it can't report its version over USB any more, so the update check takes it from here
         if (UsbLink.ParseVersionName(dump) is { } version) UpdateService.AppVersion ??= version;
     }

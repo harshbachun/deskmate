@@ -16,7 +16,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Deskmate version
+      label: DeskMate version
       description: The settings page shows it next to its title (the agent and the phone app should match).
       placeholder: "0.9.6"
     validations:

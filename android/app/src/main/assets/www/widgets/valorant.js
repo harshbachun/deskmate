@@ -3,10 +3,10 @@ import { W } from '../registry.js';
 import { every } from './helpers.js';
 import { valorantMark, valorantWordmark } from './valorant-logo.js';
 
-// Deskmate: the Valorant page. One scrolling column, built for one hand during a match:
+// DeskMate: the Valorant page. One scrolling column, built for one hand during a match:
 //   1. match status (your own Riot presence, Discord-Rich-Presence style; tap it for the map's callout image)
 //   2. Save clip · Hold to talk · Mic mute, big, filling the rest of the first screen
-//   3. post-match stats
+//   3. match history: the most recent match, both teams (Medal-style)
 // Everything comes from /api/valorant (agent: ValorantHost.cs).
 // Nothing here is invented: a field the computer did not report shows as unavailable.
 
@@ -25,17 +25,48 @@ const ICON = {
   talk: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  trophy: '<path fill="currentColor" stroke="none" d="M19,5h-2V3H7v2H5C3.9,5,3,5.9,3,7v1c0,2.55,1.92,4.63,4.39,4.94c0.63,1.5,1.98,2.63,3.61,2.96V19H7v2h10v-2h-4v-3.1 c1.63-0.33,2.98-1.46,3.61-2.96C19.08,12.63,21,10.55,21,8V7C21,5.9,20.1,5,19,5z M5,8V7h2v3.82C5.84,10.4,5,9.3,5,8z M19,8 c0,1.3-0.84,2.4-2,2.82V7h2V8z"/>', // win.svg
 };
 
+// A press gives up after 6 s: a request the agent never answers (Windows audio stuck on a mute toggle) used to leave
+// its button busy for good.
 const post = async (path) => {
-  const r = await fetch(`${API}${path}`, { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS });
-  let body = null;
-  try { body = await r.json(); } catch (_) {}
-  return { ok: r.ok, status: r.status, body };
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 6000);
+  try {
+    const r = await fetch(`${API}${path}`, { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS, signal: ctl.signal });
+    let body = null;
+    try { body = await r.json(); } catch (_) {}
+    return { ok: r.ok, status: r.status, body };
+  } finally { clearTimeout(t); }
 };
 const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const svgSpan = (cls, markup) => { const s = document.createElement('span'); s.className = cls; s.innerHTML = markup; return s; };
 const mapUrl = (name) => `${API}/valorant/map?name=${encodeURIComponent(name)}`;
+const agentIconUrl = (id) => `${API}/valorant/agent-icon?id=${encodeURIComponent(id)}`;
+const rankIconUrl = (tier) => `${API}/valorant/rank-icon?tier=${encodeURIComponent(tier)}`;
+/** Match length: m:ss, or h:mm:ss from an hour up. */
+const hms = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000)), hr = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), p = (n) => String(n).padStart(2, '0');
+  return hr ? `${hr}:${p(m)}:${p(s % 60)}` : `${m}:${p(s % 60)}`;
+};
+/** Round icon with a fallback: a neutral disc with a letter shows until the image has loaded, and stays if it fails. */
+const disc = (cls, src, letter) => {
+  const d = h('span', 'vl-disc ' + cls, h('span', 'vl-disc-l', letter || '?'));
+  if (src) {
+    const img = new Image();
+    img.alt = ''; img.decoding = 'async';
+    img.onload = () => d.classList.add('ok');
+    img.onerror = () => img.remove();
+    img.src = src;
+    d.append(img);
+  }
+  return d;
+};
+const initial = (s) => (s ? String(s).trim().charAt(0).toUpperCase() : '?');
+const num = (n) => (n == null ? '–' : String(n));
+/** K / D / A in fixed-width cells, so the columns line up row to row. */
+const kda = (cls, k, d, a) => h('span', 'vl-kda ' + cls, h('i', null, num(k)), h('em', null, '/'), h('i', null, num(d)), h('em', null, '/'), h('i', null, num(a)));
 
 /** Full-screen, pinch-zoomable map image (tap ✕ or the dark edge to close). */
 function openMapViewer(name) {
@@ -112,10 +143,10 @@ W.valorant = {
     // left to right: emergency mute (its own look, out of the way), Save clip, then Hold to talk, the biggest, by the right thumb
     const controls = h('section', 'vl-controls', muteBtn, clipBtn, talkBtn);
 
-    // ---- 3. post-match stats ------------------------------------------------------------------------------------------
+    // ---- 3. match history: the most recent match, Medal-style ----------------------------------------------------------
     const statsBody = h('div', 'vl-stats-body');
     const refresh = labelled(h('button', 'vl-refresh', SVG(ICON.refresh)), 'Check the match history now');
-    const statsCard = h('section', 'vl-card vl-stats', h('div', 'vl-h', 'After the match', refresh), statsBody);
+    const statsCard = h('section', 'vl-card vl-stats', h('div', 'vl-h', 'Match history', refresh), statsBody);
 
     const scroll = h('div', 'vl-scroll', match, controls, statsCard);
     box.append(scroll);
@@ -283,6 +314,47 @@ W.valorant = {
       const score = p.ally != null && p.enemy != null ? ` · ${p.ally}-${p.enemy}` : '';
       mLine2.textContent = p.status + score;
     };
+    // the match block is rebuilt only when the match itself changes (render runs every second; icons must not reload)
+    let lastKey = null, lastEl = null;
+    const buildLast = (last) => {
+      const res = last.won === true ? 'win' : last.won === false ? 'loss' : 'draw';
+      const score = last.roundsWon != null && last.roundsLost != null
+        ? `${last.roundsWon} - ${last.roundsLost}` : res === 'win' ? 'Win' : res === 'loss' ? 'Loss' : 'Draw';
+      const meta = [];
+      for (const [cls, v] of [['', last.mode], ['', last.map], ['vl-num', last.durationMs != null ? hms(last.durationMs) : null]]) {
+        if (!v) continue;
+        if (meta.length) meta.push(h('span', 'vl-dot', '•'));
+        meta.push(h('span', cls || null, v));
+      }
+      const top = h('div', 'vl-mh-top',
+        disc('vl-mh-me', last.agentId ? agentIconUrl(last.agentId) : null, initial(last.agent)),
+        h('b', 'vl-pill ' + res, score),
+        kda('vl-mh-kda', last.kills, last.deaths, last.assists),
+        h('span', 'vl-mh-meta', meta));
+      if (last.agent) top.title = last.agent;
+      const players = Array.isArray(last.players) ? last.players : [];
+      if (!players.length) return h('div', 'vl-mh', top);
+      // ranks only mean something in ranked queues (Competitive, Premier); other modes hide the rank column
+      const ranked = /competitive|premier/i.test(last.mode || '');
+      const row = (p, ally) => {
+        const r = h('div', 'vl-mh-row' + (p.me ? ' me' : ''),
+          disc('vl-mh-agent', p.agentId ? agentIconUrl(p.agentId) : null, initial(p.agent)),
+          !ranked ? null : p.tier == null ? disc('vl-mh-rank none', null, '?') : disc('vl-mh-rank', rankIconUrl(p.tier), '?'),
+          h('span', 'vl-mh-name', p.name || 'Player'),
+          kda('vl-mh-k', p.kills, p.deaths, p.assists));
+        r.title = [p.tag ? `${p.name}#${p.tag}` : p.name, p.agent, ranked ? p.tierName : null].filter(Boolean).join(' · ');
+        return r;
+      };
+      const team = (ally) => {
+        const won = ally ? last.won === true : last.won === false;
+        return h('div', 'vl-team ' + (ally ? 'ally' : 'enemy'),
+          h('div', 'vl-team-h', h('span', 'vl-team-n', ally ? 'My team' : 'Enemy team', won ? SVG(ICON.trophy, 'vl-trophy') : null),
+            // same cells as the rows' K / D / A, so each letter sits over its column
+            h('span', 'vl-kda vl-team-c', h('i', null, h('b', null, 'K')), h('em', null, '/'), h('i', null, h('b', null, 'D')), h('em', null, '/'), h('i', null, h('b', null, 'A')))),
+          players.filter((p) => !!p.ally === ally).map((p) => row(p, ally)));
+      };
+      return h('div', 'vl-mh' + (ranked ? '' : ' unranked'), top, h('div', 'vl-teams', team(true), team(false)));
+    };
     const renderStats = () => {
       const st = data?.stats;
       statsBody.replaceChildren();
@@ -294,19 +366,16 @@ W.valorant = {
       }
       const last = st.last, today = st.today;
       if (last) {
-        const res = last.won === true ? 'Win' : last.won === false ? 'Loss' : 'Draw';
-        const rounds = last.roundsWon != null && last.roundsLost != null ? ` ${last.roundsWon}-${last.roundsLost}` : '';
-        statsBody.append(h('div', 'vl-last',
-          h('div', 'vl-last-head', h('b', 'vl-res ' + res.toLowerCase(), res + rounds), h('span', null, [last.mode, last.map, last.agent].filter(Boolean).join(' · '))),
-          h('div', 'vl-kvs',
-            h('div', 'vl-kv big', h('small', null, 'Kills'), h('b', null, String(last.kills))),
-            h('div', 'vl-kv big', h('small', null, 'Deaths'), h('b', null, String(last.deaths))),
-            h('div', 'vl-kv big', h('small', null, 'K/D'), h('b', null, last.deathless ? `${last.kd} (no deaths)` : last.kd.toFixed(2))))));
+        const key = JSON.stringify(last);
+        if (key !== lastKey) { lastKey = key; lastEl = buildLast(last); }
+        statsBody.append(lastEl);
       } else statsBody.append(h('div', 'vl-empty', 'No finished match found yet'));
-      statsBody.append(h('div', 'vl-today', h('small', null, `Today (${today.date})`),
-        h('b', null, `${today.wins} W - ${today.losses} L`), today.draws ? h('small', null, ` · ${today.draws} draw${today.draws > 1 ? 's' : ''}`) : null));
-      if (st.error) statsBody.append(h('div', 'vl-note warn', st.error));
-      else if (st.updatedAt) statsBody.append(h('div', 'vl-note', `Match history checked ${mmss(Date.now() - st.updatedAt)} ago · ${st.account || ''}`));
+      const foot = h('div', 'vl-mh-foot');
+      if (today) foot.append(h('span', 'vl-today', 'Today ', h('b', null, `${today.wins} W - ${today.losses} L`),
+        today.draws ? ` · ${today.draws} draw${today.draws > 1 ? 's' : ''}` : null));
+      if (st.error) foot.append(h('span', 'vl-note warn', st.error));
+      else if (st.updatedAt) foot.append(h('span', 'vl-note', `Match history checked ${mmss(Date.now() - st.updatedAt)} ago${st.account ? ' · ' + st.account : ''}`));
+      statsBody.append(foot);
     };
     const render = () => { renderMatch(); renderTalk(); renderMute(); renderStats(); renderClip(); };
     // Save clip shows the clip app's key and name; with no key set, the button goes and the other two share its room

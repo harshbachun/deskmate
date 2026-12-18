@@ -1,4 +1,4 @@
-# Building Deskmate
+# Building DeskMate
 
 Needs the .NET 10 SDK, JDK 17 and the Android SDK.
 

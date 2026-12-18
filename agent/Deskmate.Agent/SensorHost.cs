@@ -85,7 +85,7 @@ internal static class SensorHost
             if (!DriverInstalled)
             {
                 using var src = AppPaths.Resource("PawnIO_setup.exe");
-                if (src is null) { Show("This build of Deskmate does not include the PawnIO driver."); return 3; }
+                if (src is null) { Show("This build of DeskMate does not include the PawnIO driver."); return 3; }
                 var setup = Path.Combine(Path.GetTempPath(), "Deskmate-PawnIO_setup.exe");
                 using (var dst = File.Create(setup)) src.CopyTo(dst);
                 using (var p = Process.Start(new ProcessStartInfo(setup, "-install -silent") { UseShellExecute = false, CreateNoWindow = true })!)
@@ -123,7 +123,7 @@ internal static class SensorHost
         return $"""
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-              <RegistrationInfo><Description>Reads CPU and GPU sensors for Deskmate. Started by DeskmateAgent.exe; quits when it does.</Description></RegistrationInfo>
+              <RegistrationInfo><Description>Reads CPU and GPU sensors for DeskMate. Started by DeskmateAgent.exe; quits when it does.</Description></RegistrationInfo>
               <Principals>
                 <Principal id="Author">
                   <UserId>{Esc(id.User!.Value)}</UserId>
@@ -270,5 +270,5 @@ internal static class SensorHost
     }
 
     private static void Show(string message) =>
-        System.Windows.Forms.MessageBox.Show(message, "Deskmate", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+        System.Windows.Forms.MessageBox.Show(message, "DeskMate", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
 }

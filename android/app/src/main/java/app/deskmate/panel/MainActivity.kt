@@ -44,7 +44,7 @@ import org.json.JSONObject
 
 /**
  * Full-screen desk panel. The UI is plain HTML/JS bundled in assets/www.
- * The UI calls "/agent/..." URLs; they are intercepted here and forwarded to the Deskmate agent on the PC,
+ * The UI calls "/agent/..." URLs; they are intercepted here and forwarded to the DeskMate agent on the PC,
  * over USB (adb reverse) or, once paired, over Wi-Fi / Tailscale (see AgentLink). The WebView itself therefore
  * never makes local-network requests (no CORS, mixed-content or local-network-access issues).
  */
@@ -496,7 +496,7 @@ class MainActivity : Activity(), SensorEventListener {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private val NO_STORE = mapOf("Cache-Control" to "no-store")
         private const val PANEL_HEADER = "X-Deskmate-Panel"
-        private val READ_ONLY_IMAGES = setOf("/agent/api/art", "/agent/api/procs/icon", "/agent/api/controls/radio-logo", "/agent/api/apps/icon", "/agent/api/discord/img", "/agent/api/shortcuts/icon", "/agent/api/valorant/map")
+        private val READ_ONLY_IMAGES = setOf("/agent/api/art", "/agent/api/procs/icon", "/agent/api/controls/radio-logo", "/agent/api/apps/icon", "/agent/api/discord/img", "/agent/api/shortcuts/icon", "/agent/api/valorant/map", "/agent/api/valorant/agent-icon", "/agent/api/valorant/rank-icon")
         private const val MINECRAFT_MAP = "/agent/api/minecraft/"
         private val MINECRAFT_HEADERS = NO_STORE + ("Access-Control-Allow-Origin" to "*")
         private fun FORBIDDEN() = WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", NO_STORE, java.io.ByteArrayInputStream(ByteArray(0)))

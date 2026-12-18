@@ -77,7 +77,7 @@ public sealed class PairingCodes
     }
 
     /// <summary>
-    /// The link in the QR code: deskmate://pair?..., which opens the Deskmate app directly (no web page in between).
+    /// The link in the QR code: deskmate://pair?..., which opens the DeskMate app directly (no web page in between).
     /// </summary>
     public static string Link(string pc, string fingerprint, int port, IEnumerable<string> hosts, string code) =>
         "deskmate://pair?v=1"

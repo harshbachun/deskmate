@@ -52,7 +52,11 @@ public sealed class ValorantConfig
     }
 }
 
-public sealed record ValorantMatch(string Id, long StartedAt, string? Map, string? Mode, string? Agent, int Kills, int Deaths, int Assists, bool? Won, int? RoundsWon, int? RoundsLost);
+public sealed record ValorantMatch(string Id, long StartedAt, string? Map, string? Mode, string? Agent, int Kills, int Deaths, int Assists, bool? Won, int? RoundsWon, int? RoundsLost,
+    long? DurationMs = null, string? AgentId = null, string? TeamId = null, List<ValorantPlayer>? Players = null);
+
+/// <summary>One scoreboard row of a finished match. Tier 0 / unknown is null.</summary>
+public sealed record ValorantPlayer(string Name, string? Tag, string? Agent, string? AgentId, bool Ally, bool Me, int Kills, int Deaths, int Assists, int? Tier, string? TierName);
 
 /// <summary>
 /// The Valorant page's computer side (A52 fork): notices the game process and switches the phone's page on start / exit,
@@ -88,7 +92,7 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
             if (_pendingNav is { } p && Environment.TickCount64 - p.At < 30 * 60_000) page = p.Page;
             _pendingNav = null;
         }
-        if (page is not null) EmitGoto(page, "Deskmate connected while VALORANT " + (page == HomePage() ? "was closed" : "was running"));
+        if (page is not null) EmitGoto(page, "DeskMate connected while VALORANT " + (page == HomePage() ? "was closed" : "was running"));
     }
 
     /// <summary>A phone's live stream closed: with no phone left, the Talk key comes up at once.</summary>
@@ -487,13 +491,51 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
     private bool? MicMutedCached()
     {
         if (MicOverride is { } o) return o().Muted;
-        if (Environment.TickCount64 - _mic.At > 250) _mic = (Environment.TickCount64, ReadMic(null));
+        if (Environment.TickCount64 - _mic.At > 250) _mic = (Environment.TickCount64, ReadMicBounded(null));
         return _mic.State.Muted;
     }
 
-    public MicState Mic() => MicOverride?.Invoke() ?? (_mic = (Environment.TickCount64, ReadMic(null))).State;
+    public MicState Mic() => MicOverride?.Invoke() ?? (_mic = (Environment.TickCount64, ReadMicBounded(null))).State;
 
-    public MicState ToggleMic() => ReadMic(toggle: true);
+    public MicState ToggleMic() => ReadMicBounded(toggle: true);
+
+    // Windows audio (COM) can stop answering, e.g. while a Bluetooth headset drops. Read on the request thread, one
+    // stuck call held every /api/valorant request after it, and the VALORANT page never got an answer again (1.0.2,
+    // 2026-12-18). Now a read runs on a thread of its own, one at a time (a stuck read is waited on, never piled on),
+    // and the answer waits at most MicWait; after that the last known state is reported with an error.
+    private static readonly TimeSpan MicWait = TimeSpan.FromSeconds(2);
+    private readonly object _micLock = new();
+    private Task<MicState>? _micRead;
+    private bool _micStuckLogged;
+
+    private MicState ReadMicBounded(bool? toggle)
+    {
+        Task<MicState> read;
+        lock (_micLock)
+        {
+            if (_micRead is { IsCompleted: false } running)
+            {
+                // a toggle must not be lost silently behind a read that hangs
+                if (toggle == true && !running.Wait(MicWait)) return Stuck();
+                read = running;
+                if (toggle == true) read = _micRead = StartRead(true);
+            }
+            else read = _micRead = StartRead(toggle);
+        }
+        if (!read.Wait(MicWait)) return Stuck();
+        if (_micStuckLogged) { _micStuckLogged = false; log.LogInformation("valorant: Windows audio answers again"); }
+        return read.Result;
+    }
+
+    private Task<MicState> StartRead(bool? toggle) =>
+        Task.Factory.StartNew(() => ReadMic(toggle), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private MicState Stuck()
+    {
+        if (!_micStuckLogged) { _micStuckLogged = true; log.LogWarning("valorant: Windows audio is not answering; the microphone state is stale"); }
+        var last = _mic.State;
+        return new MicState(false, last?.Muted, last?.Name, "Windows audio is not answering");
+    }
 
     private MicState ReadMic(bool? toggle)
     {
@@ -679,7 +721,7 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
         if (config.Get().Valorant.StatsApiKey.Length == 0) missing.Add("HenrikDev API key (Settings › General › VALORANT)");
         string? puuid;
         lock (_gate) puuid = _puuid;
-        if (puuid is null) missing.Add("Your Riot account: start VALORANT once with Deskmate running");
+        if (puuid is null) missing.Add("Your Riot account: start VALORANT once with DeskMate running");
         if (StatsRegion() is null) missing.Add("Region (Settings › General › VALORANT)");
         return missing;
     }
@@ -711,7 +753,8 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
             }
             var added = Merge(JsonNode.Parse(await res.Content.ReadAsStringAsync(ct)), puuid);
             lock (_gate) { _statsError = null; _statsAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); if (added > 0) _afterMatch.Clear(); }
-            if (added > 0) { log.LogInformation("valorant: {N} new match(es) in the history", added); SaveStats(); }
+            if (added > 0) log.LogInformation("valorant: {N} new match(es) in the history", added);
+            if (added > 0 || RosterChanged) { RosterChanged = false; SaveStats(); }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
@@ -721,9 +764,12 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
     }
 
     /// <summary>Adds the completed matches of a v4 match list; known match ids are left as they are (no double counting).</summary>
+    internal bool RosterChanged;
+
     internal int Merge(JsonNode? body, string puuid)
     {
         var added = 0;
+        var built = new Dictionary<string, ValorantMatch>();
         foreach (var m in body?["data"]?.AsArray() ?? [])
         {
             var meta = m?["metadata"];
@@ -734,16 +780,42 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
             var team = Str(me, "team_id");
             var myTeam = m?["teams"]?.AsArray().FirstOrDefault(t => Str(t, "team_id") == team);
             var started = DateTimeOffset.TryParse(Str(meta, "started_at"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at.ToUnixTimeMilliseconds() : 0;
+            var players = new List<ValorantPlayer>();
+            foreach (var p in m?["players"]?.AsArray() ?? [])
+            {
+                if (p is null) continue;
+                var isMe = Str(p, "puuid") == puuid;
+                var tier = Int(p["tier"], "id");
+                players.Add(new ValorantPlayer(Str(p, "name") ?? "?", Str(p, "tag"), Str(p["agent"], "name"), Str(p["agent"], "id"),
+                    isMe || (team is not null && Str(p, "team_id") == team), isMe,
+                    Int(p["stats"], "kills") ?? 0, Int(p["stats"], "deaths") ?? 0, Int(p["stats"], "assists") ?? 0,
+                    tier is > 0 ? tier : null, tier is > 0 ? Str(p["tier"], "name") : null));
+            }
+            if (team is null) players = [.. players.Select(p => p.Me ? p : p with { Ally = false })];
+            var roster = players.OrderByDescending(p => p.Ally).ThenByDescending(p => p.Kills).ThenBy(p => p.Deaths).ToList();
             var match = new ValorantMatch(id, started, Str(meta?["map"], "name"), Str(meta?["queue"], "name"), Str(me["agent"], "name"),
                 Int(me["stats"], "kills") ?? 0, Int(me["stats"], "deaths") ?? 0, Int(me["stats"], "assists") ?? 0,
                 myTeam?["won"] is JsonValue w && w.TryGetValue<bool>(out var won) ? won : null,
-                Int(myTeam?["rounds"], "won"), Int(myTeam?["rounds"], "lost"));
+                Int(myTeam?["rounds"], "won"), Int(myTeam?["rounds"], "lost"),
+                meta?["game_length_in_ms"] is JsonValue gl && gl.TryGetValue<double>(out var ms) ? (long)ms : null,
+                Str(me["agent"], "id"), team, roster);
+            built[id] = match;
             lock (_gate)
             {
                 if (_matches.ContainsKey(id)) continue;
                 _matches[id] = match;
             }
             added++;
+        }
+        // Only the newest match keeps its roster (keeps valorant-stats.json small). A newest match saved by an older
+        // build has none, or one without names (a test build that read Riot's servers saved "?"): fill it in from this list once.
+        lock (_gate)
+        {
+            var newest = _matches.Values.OrderByDescending(m => m.StartedAt).FirstOrDefault();
+            static bool Unnamed(ValorantMatch m) => m.Players is null || m.Players.Any(p => string.IsNullOrWhiteSpace(p.Name) || p.Name == "?");
+            if (newest is not null && Unnamed(newest) && built.TryGetValue(newest.Id, out var full) && !Unnamed(full)) { _matches[newest.Id] = full; RosterChanged = true; }
+            foreach (var m in _matches.Values.ToList())
+                if (m.Players is not null && m.Id != newest?.Id) { _matches[m.Id] = m with { Players = null }; RosterChanged = true; }
         }
         return added;
     }
@@ -770,7 +842,7 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
                 last = last is null ? null : new
                 {
                     last.Id, last.StartedAt, last.Map, last.Mode, last.Agent, last.Kills, last.Deaths, last.Assists, last.Won,
-                    last.RoundsWon, last.RoundsLost, kd = KillDeath(last.Kills, last.Deaths), deathless = last.Deaths == 0,
+                    last.RoundsWon, last.RoundsLost, durationMs = last.DurationMs, agentId = last.AgentId, myTeamId = last.TeamId, players = last.Players ?? [], kd = KillDeath(last.Kills, last.Deaths), deathless = last.Deaths == 0,
                 },
                 today = new
                 {
@@ -802,6 +874,53 @@ public sealed partial class ValorantHost(ConfigStore config, PushStore push, ILo
                 if (Path.Combine(folder, n + ext) is var p && File.Exists(p)) return p;
         return null;
     }
+
+    // ------------------------------------------------------------------ agent / rank icons (valorant-api.com, cached on disk)
+    private static readonly HttpClient IconHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly SemaphoreSlim _iconGate = new(1, 1);
+    private string IconFolder => Path.Combine(AppPaths.ConfigDir, "valorant-icons");
+
+    private async Task<string?> CachedIcon(string file, Func<CancellationToken, Task<string?>> urlOf, CancellationToken ct)
+    {
+        var path = Path.Combine(IconFolder, file);
+        if (File.Exists(path)) return path;
+        await _iconGate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(path)) return path;
+            var url = await urlOf(ct);
+            if (url is null) return null;
+            var bytes = await IconHttp.GetByteArrayAsync(url, ct);
+            if (bytes.Length == 0) return null;
+            Directory.CreateDirectory(IconFolder);
+            var tmp = path + ".tmp";
+            await File.WriteAllBytesAsync(tmp, bytes, ct);
+            File.Move(tmp, path, true);
+            return path;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            log.LogInformation("valorant: icon {File} unavailable: {Msg}", file, ex.Message);
+            return null;
+        }
+        finally { _iconGate.Release(); }
+    }
+
+    /// <summary>The agent's display icon (png) by agent uuid; null when the id is not a GUID or the download failed.</summary>
+    public Task<string?> AgentIcon(string? id, CancellationToken ct) =>
+        Guid.TryParse(id, out var g)
+            ? CachedIcon($"agent-{g:D}.png", _ => Task.FromResult<string?>($"https://media.valorant-api.com/agents/{g:D}/displayicon.png"), ct)
+            : Task.FromResult<string?>(null);
+
+    /// <summary>The small icon (png) of a competitive tier (0..30) from the latest episode; null when unknown.</summary>
+    public Task<string?> RankIcon(int tier, CancellationToken ct) =>
+        tier is < 0 or > 30 ? Task.FromResult<string?>(null) : CachedIcon($"rank-{tier}.png", async c =>
+        {
+            var root = JsonNode.Parse(await IconHttp.GetStringAsync("https://valorant-api.com/v1/competitivetiers", c));
+            var tiers = root?["data"]?.AsArray().LastOrDefault()?["tiers"]?.AsArray();
+            return tiers?.FirstOrDefault(t => Int(t, "tier") == tier)?["smallIcon"]?.GetValue<string>();
+        }, ct);
 
     // ------------------------------------------------------------------ the phone's snapshot
     public object Snapshot()

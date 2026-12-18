@@ -145,7 +145,7 @@ app.MapPost("/api/controls/spotify/disconnect", async (SpotifyControl spotify, C
 app.MapGet("/api/controls/spotify/callback", async (string? state, string? code, SpotifyControl spotify, CancellationToken ct) =>
 {
     try { return state is not null && code is not null && await spotify.Complete(state, code, ct)
-        ? Results.Text("Spotify connected. Return to Deskmate settings; this tab can be closed.", "text/plain")
+        ? Results.Text("Spotify connected. Return to DeskMate settings; this tab can be closed.", "text/plain")
         : Results.BadRequest("Spotify sign-in expired or was refused. Start again from desktop settings."); }
     catch { return Results.BadRequest("Spotify sign-in failed. Start again from desktop settings."); }
 });
@@ -205,7 +205,7 @@ app.MapGet("/api/latency", () => Results.Json(timings.Summary()));
 //  - Local port 8765 listens on 127.0.0.1 only; the Host check blocks DNS rebinding. From browsers only the settings
 //    page itself (same origin) is accepted (no CSRF).
 //  - The phone's USB tunnel ends on a port of its own (UsbLink): every app on the phone can reach the tunnel, so it
-//    is TLS with the certificate the app pins (handed over adb), needs the key the Deskmate app made (read over adb),
+//    is TLS with the certificate the app pins (handed over adb), needs the key the DeskMate app made (read over adb),
 //    and serves only the phone API.
 //  - The optional Wi-Fi port only serves the phone API, only over TLS, and only with the paired token.
 app.UseWebSockets();
@@ -301,7 +301,7 @@ app.MapPost("/api/pair/start", (ConfigStore cfg, PairingCodes codes) =>
     var hosts = Lan.Addresses();
     var fingerprint = Lan.Fingerprint(lanCert);
     var link = PairingCodes.Link(Environment.MachineName, fingerprint, lanCfg.Port, hosts, code);
-    string? apk = null; // Deskmate is built from source: no published APK to point at
+    string? apk = null; // DeskMate is built from source: no published APK to point at
     return Results.Json(new
     {
         enabled = true,
@@ -361,11 +361,13 @@ app.MapPost("/api/restart", (IHostApplicationLifetime life) =>
 });
 
 // ---------------------------------------------------------------- settings UI (browser)
-app.MapGet("/", () =>
+// read once: the page is built into the exe and never changes while it runs
+var settingsPage = new Lazy<string>(() => { using var s = AppPaths.Resource("settings.html")!; using var r = new StreamReader(s); return r.ReadToEnd(); });
+app.MapGet("/", (HttpResponse res) =>
 {
-    using var s = AppPaths.Resource("settings.html")!;
-    using var r = new StreamReader(s);
-    return Results.Content(r.ReadToEnd(), "text/html; charset=utf-8");
+    // no-cache: without it a browser could keep showing the page of the version before an update
+    res.Headers.CacheControl = "no-cache";
+    return Results.Content(settingsPage.Value, "text/html; charset=utf-8");
 });
 // The phone's panel (embedded at build time) for the live preview in the layout editor; local port only.
 app.MapGet("/panel/{*file}", (string? file, HttpRequest req) =>
@@ -387,13 +389,21 @@ app.MapGet("/panel/{*file}", (string? file, HttpRequest req) =>
     };
     return AppPaths.Resource("www/" + file) is { } s ? Results.Stream(s, type) : Results.NotFound();
 });
-app.MapGet("/favicon.ico", () => AppPaths.Resource("deskmate.ico") is { } s ? Results.Stream(s, "image/x-icon") : Results.NotFound());
+app.MapGet("/favicon.ico", (HttpResponse res) =>
+{
+    if (AppPaths.Resource("deskmate.ico") is not { } s) return Results.NotFound();
+    res.Headers.CacheControl = "private, max-age=86400"; // 112 KB, fetched on every settings visit before
+    return Results.Stream(s, "image/x-icon");
+});
 
 // The version lets the settings page save only over what it loaded (X-Config-Version, see ConfigStore.Save).
+// Secrets (Discord client secret, OBS password, Home Assistant token) stay on this computer: see SettingsSecrets.
 app.MapGet("/api/settings", (ConfigStore cfg, HttpResponse res) =>
 {
-    var json = JsonSerializer.Serialize(cfg.Get(), ConfigStore.WriteOpts);
-    res.Headers["X-Config-Version"] = cfg.Version.ToString();
+    var version = cfg.Version; // read first: a save in between makes the page's next save a conflict, never a silent overwrite
+    var json = SettingsSecrets.Redact(cfg.Get(), out var secretsSet);
+    res.Headers["X-Config-Version"] = version.ToString();
+    res.Headers["X-Secrets-Set"] = string.Join(",", secretsSet);
     return Results.Text(json, "application/json; charset=utf-8");
 });
 
@@ -402,7 +412,7 @@ app.MapPut("/api/settings", async (HttpRequest req, ConfigStore cfg, ControlDeck
     if (req.ContentType?.StartsWith("application/json") != true) return Results.StatusCode(415);
     using var r = new StreamReader(req.Body);
     long? expected = long.TryParse(req.Headers["X-Config-Version"], out var v) ? v : null; // scripts may leave it out
-    var body = await r.ReadToEndAsync();
+    var body = SettingsSecrets.KeepStored(await r.ReadToEndAsync(), cfg.Get());
     if (LanPortCollidesWithLocal(body, Port))
         return Results.BadRequest(new { error = $"Wi-Fi port cannot be the same as the local port ({Port})" });
     if (LanKeysShared(body))
@@ -630,6 +640,7 @@ app.MapGet("/api/discord", (DiscordMonitor dc, ConfigStore cfg) => Results.Json(
 {
     enabled = cfg.Get().Discord.Enabled,
     snapshot = dc.Snapshot(),
+    speaking = dc.Speaking(),
     control = DiscordMonitor.ControlAllowed(cfg.Get()),
 }));
 // Ids go in the query string: the Android app lets image requests through by exact path (READ_ONLY_IMAGES).
@@ -662,6 +673,18 @@ app.MapGet("/api/valorant/map", (string name, ValorantHost v) =>
     {
         ".png" => "image/png", ".webp" => "image/webp", _ => "image/jpeg",
     }) : Results.NotFound());
+app.MapGet("/api/valorant/agent-icon", async (string id, ValorantHost v, HttpContext ctx, CancellationToken ct) =>
+{
+    if (await v.AgentIcon(id, ct) is not { } path) return Results.NotFound();
+    ctx.Response.Headers.CacheControl = "public, max-age=2592000";
+    return Results.File(path, "image/png");
+});
+app.MapGet("/api/valorant/rank-icon", async (int tier, ValorantHost v, HttpContext ctx, CancellationToken ct) =>
+{
+    if (await v.RankIcon(tier, ct) is not { } path) return Results.NotFound();
+    ctx.Response.Headers.CacheControl = "public, max-age=2592000";
+    return Results.File(path, "image/png");
+});
 
 // Battery levels of wireless devices (headphones, mice, keyboards…), for the Device batteries widget.
 app.MapGet("/api/batteries", (BatteryMonitor b) => Results.Json(new { devices = b.Snapshot() }));
@@ -954,7 +977,7 @@ app.MapDelete("/api/settings/shortcut-icon", (string id, HttpRequest req, Config
 });
 
 app.Lifetime.ApplicationStarted.Register(() =>
-    app.Logger.LogInformation("Deskmate agent {Version} ready on http://127.0.0.1:{Port}, phone USB port {UsbPort} (config: {Path})",
+    app.Logger.LogInformation("DeskMate agent {Version} ready on http://127.0.0.1:{Port}, phone USB port {UsbPort} (config: {Path})",
         AppPaths.Version, Port, usb.Port, configPath));
 
 app.Run();

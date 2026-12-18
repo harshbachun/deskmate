@@ -24,8 +24,32 @@ public sealed record DiscordSnapshot(bool Connected, string? Error, string? User
 /// </summary>
 public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMonitor> log) : BackgroundService
 {
-    private static readonly string[] Scopes = ["rpc", "rpc.voice.read", "rpc.voice.write", "rpc.notifications.read"];
+    // Discord rejects rpc.voice.read/write by name for apps created since late 2026 ("Invalid scope"), but a login
+    // asking for rpc still comes back with both voice scopes for the app's owner and testers, so only these are asked for
+    private static readonly string[] Scopes = ["rpc", "rpc.notifications.read"];
     private const string Redirect = "http://127.0.0.1";
+
+    /// <summary>
+    /// The shared DeskMate application. Discord only lets its App Testers log in, so shipping its secret gives nobody
+    /// else access. The secret is not in the source: release builds embed it from the signing folder (discord.secret).
+    /// </summary>
+    internal const string BuiltInClientId = "1575789362761830430";
+
+    private static readonly Lazy<string?> BuiltInSecret = new(() =>
+    {
+        using var s = typeof(DiscordMonitor).Assembly.GetManifestResourceStream("discord.secret");
+        if (s is null) return null;
+        var v = new StreamReader(s).ReadToEnd().Trim();
+        return v == "" ? null : v;
+    });
+
+    /// <summary>The Discord app in use: your own (Settings › Discord › Advanced) or the shared DeskMate one.</summary>
+    internal static (string Id, string? Secret, bool BuiltIn) AppFor(DiscordConfig cfg) =>
+        string.IsNullOrWhiteSpace(cfg.ClientId)
+            ? (BuiltInClientId, BuiltInSecret.Value, true)
+            : (cfg.ClientId.Trim(), string.IsNullOrWhiteSpace(cfg.ClientSecret) ? null : cfg.ClientSecret.Trim(), false);
+
+    private const string NotTester = "Your Discord account isn't on DeskMate's tester list yet. Ask the person who shared DeskMate to add you, then accept the invite (Discord › User Settings › Authorized Apps shows it once added).";
 
     private volatile DiscordSnapshot _snap = Empty(null);
     private readonly object _lock = new();
@@ -91,6 +115,9 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
                 _snap = Empty(msg);
                 if (msg != lastError) { log.LogInformation("discord: {Msg}", msg); lastError = msg; }
             }
+            // the agent is stopping: whatever the connection threw on the way out (a closed pipe, an unanswered request)
+            // is part of the stop, not a Discord failure for the host to report
+            catch (Exception) when (ct.IsCancellationRequested) { return; }
             failures = _loggedIn ? 0 : failures + 1;
             if (!config.Get().Discord.Enabled) { _snap = Empty(null); refusedFor = null; failures = 0; continue; }
             await Task.Delay(Backoff(failures), ct);
@@ -99,11 +126,14 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
 
     private async Task RunConnection(DiscordConfig cfg, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(cfg.ClientId) || string.IsNullOrWhiteSpace(cfg.ClientSecret))
-            throw new Exception("Enter the application's client ID and secret (Settings › General › Discord)");
+        var app = AppFor(cfg);
+        if (app.Secret is null)
+            throw new Exception(app.BuiltIn
+                ? "This copy of DeskMate was built without the DeskMate Discord login. Enter your own app's client ID and secret under Settings › General › Discord › Advanced"
+                : "Enter your Discord app's client secret too (Settings › General › Discord › Advanced)");
         await using var io = await OpenIpc(ct);
         // handshake
-        await WriteFrame(io, 0, new JsonObject { ["v"] = 1, ["client_id"] = cfg.ClientId }, ct);
+        await WriteFrame(io, 0, new JsonObject { ["v"] = 1, ["client_id"] = app.Id }, ct);
         var ready = (await ReadFrame(io, ct))?.Body ?? throw new IOException("Discord closed the connection");
         if (ready["evt"]?.GetValue<string>() != "READY") throw new Exception(ready["data"]?["message"]?.GetValue<string>() ?? "Discord refused the client ID");
         _io = io;
@@ -111,7 +141,7 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
         var reader = Task.Run(() => ReadLoop(io, stop.Token), CancellationToken.None);
         try
         {
-            _snap = Empty("Waiting for you to approve Deskmate in Discord…");
+            _snap = Empty("Waiting for you to approve DeskMate in Discord…");
             var (userId, user) = await Authenticate(cfg, ct);
             _loggedIn = true;
             log.LogInformation("discord: connected");
@@ -151,6 +181,7 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
                         serverDeafened || voice?["self_deaf"]?.GetValue<bool>() == true,
                         v?["user"]?["avatar"]?.GetValue<string>(), id.Length > 0 && id == userId, serverMuted, serverDeafened);
                 }).ToList() ?? [];
+                await FollowSpeaking(sel?["id"]?.GetValue<string>(), ct);
                 var kind = sel?["type"]?.GetValue<int>() switch { 1 => "call", 3 => "group call", 2 => "voice", 13 => "stage", _ => sel is null ? null : "voice" };
                 PublishPoll(rev, vs?["mute"]?.GetValue<bool>() == true, vs?["deaf"]?.GetValue<bool>() == true,
                     new DiscordSnapshot(true, null, user, false, false,
@@ -162,6 +193,8 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
         {
             _io = null;
             _notesWanted = false;
+            _speakingChannel = null;
+            lock (_speaking) _speaking.Clear();
             stop.Cancel();
             try { await reader; } catch { }
             lock (_lock)
@@ -177,31 +210,46 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
     // AUTHORIZE (asks you in Discord, once) → token exchange → AUTHENTICATE. Tokens are kept in the settings folder.
     private async Task<(string? Id, string Name)> Authenticate(DiscordConfig cfg, CancellationToken ct)
     {
-        var tokens = LoadTokens(cfg.ClientId!);
+        var app = AppFor(cfg);
+        var tokens = LoadTokens(app.Id);
         if (tokens is not null && tokens.Expires < DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds())
-            tokens = await Exchange(cfg, new() { ["grant_type"] = "refresh_token", ["refresh_token"] = tokens.Refresh }, ct);
+            tokens = await Exchange(app, new() { ["grant_type"] = "refresh_token", ["refresh_token"] = tokens.Refresh }, ct);
         if (tokens is not null)
         {
             try { return await Auth(tokens.Access, ct); } catch (Exception ex) { log.LogInformation("discord: saved login no longer works ({Msg})", ex.Message); }
         }
-        const string retry = " Deskmate will not ask again until you change the Discord settings (or turn Discord off and on).";
+        const string retry = " DeskMate will not ask again until you change the Discord settings (or turn Discord off and on).";
+        var authorize = new JsonObject { ["client_id"] = app.Id, ["scopes"] = new JsonArray(Scopes.Select(s => (JsonNode)s).ToArray()) };
         JsonNode? granted;
-        try { granted = await Request("AUTHORIZE", new JsonObject { ["client_id"] = cfg.ClientId, ["scopes"] = new JsonArray(Scopes.Select(s => (JsonNode)s).ToArray()) }, null, ct, TimeSpan.FromMinutes(2)); }
-        catch (TimeoutException) { throw new LoginRefusedException("Deskmate was not approved in Discord in time." + retry); }
-        catch (Exception ex) when (ex is not (OperationCanceledException or IOException)) { throw new LoginRefusedException($"Discord login was refused ({ex.Message})." + retry); }
+        try { granted = await Request("AUTHORIZE", authorize, null, ct, TimeSpan.FromMinutes(2)); }
+        catch (TimeoutException) { throw new LoginRefusedException("DeskMate was not approved in Discord in time." + retry); }
+        catch (Exception ex) when (ex is not (OperationCanceledException or IOException))
+        {
+            // Discord turns away accounts that aren't testers of an unapproved RPC app; the shared app is one
+            var cancelled = ex.Message.Contains("cancel", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("denied", StringComparison.OrdinalIgnoreCase);
+            if (app.BuiltIn && !cancelled) throw new LoginRefusedException($"{NotTester} (Discord said: {ex.Message})." + retry);
+            throw new LoginRefusedException($"Discord login was refused ({ex.Message})." + retry);
+        }
         // no answer at all means the connection ended (Discord closed or restarted): that is not a refusal
         var code = granted?["code"]?.GetValue<string>() ?? throw new IOException("Discord closed the connection");
-        try { tokens = await Exchange(cfg, new() { ["grant_type"] = "authorization_code", ["code"] = code, ["redirect_uri"] = Redirect }, ct); }
+        var form = new Dictionary<string, string> { ["grant_type"] = "authorization_code", ["code"] = code, ["redirect_uri"] = Redirect };
+        try { tokens = await Exchange(app, form, ct); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
             // approved in Discord, but the code couldn't be traded (discord.com unreachable, or its token service failing):
             // the code is single-use, so a retry would show the prompt again every 30 s; stop like after a refusal
-            throw new LoginRefusedException($"Deskmate could not finish the Discord login ({ex.Message})." + retry);
+            throw new LoginRefusedException($"DeskMate could not finish the Discord login ({ex.Message})." + retry);
         }
         tokens = tokens
-            ?? throw new LoginRefusedException("Discord refused the client secret or the redirect (add http://127.0.0.1 under OAuth2 › Redirects)." + retry);
+            ?? throw new LoginRefusedException((app.BuiltIn
+                ? "Discord refused DeskMate's login. Update DeskMate; if that doesn't help, tell the person who shared it."
+                : "Discord refused the client secret or the redirect (add http://127.0.0.1 under OAuth2 › Redirects).") + retry);
         try { return await Auth(tokens.Access, ct); }
-        catch (Exception ex) when (ex is not (OperationCanceledException or IOException)) { throw new LoginRefusedException($"Discord refused the new login ({ex.Message})." + retry); }
+        catch (Exception ex) when (ex is not (OperationCanceledException or IOException))
+        {
+            if (app.BuiltIn) throw new LoginRefusedException($"{NotTester} (Discord said: {ex.Message})." + retry);
+            throw new LoginRefusedException($"Discord refused the new login ({ex.Message})." + retry);
+        }
     }
 
     private async Task<(string? Id, string Name)> Auth(string token, CancellationToken ct)
@@ -237,9 +285,9 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
         catch { return null; }
     }
 
-    private async Task<Tokens?> Exchange(DiscordConfig cfg, Dictionary<string, string> form, CancellationToken ct)
+    private async Task<Tokens?> Exchange((string Id, string? Secret, bool BuiltIn) app, Dictionary<string, string> form, CancellationToken ct)
     {
-        form["client_id"] = cfg.ClientId!; form["client_secret"] = cfg.ClientSecret!;
+        form["client_id"] = app.Id; form["client_secret"] = app.Secret!;
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         using var res = await http.PostAsync("https://discord.com/api/oauth2/token", new FormUrlEncodedContent(form), ct);
         // 400 and 401 are OAuth2's answers for a rejected code, redirect or client secret (RFC 6749 5.2); anything else
@@ -247,7 +295,7 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
         if (res.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Unauthorized) return null;
         if (!res.IsSuccessStatusCode) throw new HttpRequestException($"Discord's token service answered HTTP {(int)res.StatusCode}");
         var j = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct));
-        var t = new Tokens(cfg.ClientId!, j?["access_token"]?.GetValue<string>() ?? "", j?["refresh_token"]?.GetValue<string>() ?? "",
+        var t = new Tokens(app.Id, j?["access_token"]?.GetValue<string>() ?? "", j?["refresh_token"]?.GetValue<string>() ?? "",
             DateTimeOffset.UtcNow.ToUnixTimeSeconds() + (j?["expires_in"]?.GetValue<long>() ?? 3600));
         if (t.Access == "") return null;
         try { var tokenPath = TokenPath; Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!); AppPaths.WriteAllTextPrivate(tokenPath, JsonSerializer.Serialize(t)); } catch (Exception ex) { log.LogDebug(ex, "discord: could not save the login"); }
@@ -348,6 +396,39 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
 
     private static string? JsonStr(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
+    // Who is talking in your voice channel, from Discord's SPEAKING_START / SPEAKING_STOP events (pushed, not polled,
+    // so the panel's sound wave follows the voice closely). Followed only for the channel you are in.
+    private readonly HashSet<string> _speaking = [];
+    private string? _speakingChannel;
+
+    /// <summary>User ids talking right now in your voice channel.</summary>
+    public string[] Speaking()
+    {
+        if (!_snap.Connected || _snap.ChannelId is null) return [];
+        lock (_speaking) return [.. _speaking];
+    }
+
+    private async Task FollowSpeaking(string? channel, CancellationToken ct)
+    {
+        if (channel == _speakingChannel) return;
+        var old = _speakingChannel;
+        _speakingChannel = channel;
+        lock (_speaking) _speaking.Clear();
+        try
+        {
+            foreach (var evt in new[] { "SPEAKING_START", "SPEAKING_STOP" })
+            {
+                if (old is not null) await Request("UNSUBSCRIBE", new JsonObject { ["channel_id"] = old }, evt, ct);
+                if (channel is not null) await Request("SUBSCRIBE", new JsonObject { ["channel_id"] = channel }, evt, ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // without the voice scope Discord refuses: the page simply shows nobody as talking
+            log.LogDebug("discord: speaking events unavailable: {Msg}", ex.Message);
+        }
+    }
+
     internal async Task ReadLoop(Stream io, CancellationToken ct)
     {
         lock (_lock) _closed = false;
@@ -366,6 +447,12 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
                 }
                 if (op == 4 || msg is not JsonObject obj) continue; // PONG or non-object payload
                 var evt = JsonStr(obj["evt"]);
+                if (evt is "SPEAKING_START" or "SPEAKING_STOP" && JsonStr(obj["nonce"]) is null)
+                {
+                    if (JsonStr((obj["data"] as JsonObject)?["user_id"]) is { } who)
+                        lock (_speaking) { if (evt == "SPEAKING_START") _speaking.Add(who); else _speaking.Remove(who); }
+                    continue;
+                }
                 if (evt == "NOTIFICATION_CREATE")
                 {
                     if (!NotesNow() || obj["data"] is not JsonObject d) continue;
@@ -406,7 +493,14 @@ public sealed partial class DiscordMonitor(ConfigStore config, ILogger<DiscordMo
         // The deadline covers waiting for the send lock, the write and the answer, so a stalled pipe cannot block forever.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(wait ?? TimeSpan.FromSeconds(5));
-        await using var registration = timeout.Token.Register(() => { if (_pending.TryRemove(id, out var t)) t.TrySetException(new TimeoutException("Discord did not answer")); });
+        // Only Discord's silence is a timeout: the agent stopping (ct) cancels the request instead, so a shutdown is
+        // never reported as "Discord did not answer".
+        await using var registration = timeout.Token.Register(() =>
+        {
+            if (!_pending.TryRemove(id, out var t)) return;
+            if (ct.IsCancellationRequested) t.TrySetCanceled(ct);
+            else t.TrySetException(new TimeoutException("Discord did not answer"));
+        });
         try
         {
             await _send.WaitAsync(timeout.Token);

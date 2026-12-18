@@ -253,7 +253,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
             var delay = TimeSpan.FromSeconds(2);
             try
             {
-                // Deskmate's own sensor helper (SensorHost) when it is set up and running, else a LibreHardwareMonitor
+                // DeskMate's own sensor helper (SensorHost) when it is set up and running, else a LibreHardwareMonitor
                 using var doc = JsonDocument.Parse(await ReadSensorsAsync(ct));
                 _cpuTemp = FindCpuTemp(doc.RootElement);
                 try { _lhmGpus = Gpus.ParseLhm(doc.RootElement); }

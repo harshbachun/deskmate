@@ -1,4 +1,4 @@
-import { $, API, D, PANEL_HEADERS, LOCALE, Q_STYLE, api, bridge, cfg, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, gotoPageRef, gpuMem, gpusOf, h, en, haptic, icon, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortGpu, store, switchPc, t, tick, toast, transport, emo, labelled, rich } from '../main.js';
+import { $, API, D, PANEL_HEADERS, LOCALE, Q_STYLE, api, bridge, cfg, color, cssVar, rulesPaused, toggleRulesPause, fillIcon, fmtDur, fmtHM, fmtMem, gotoPageRef, gpuMem, gpusOf, h, en, haptic, icon, openSheet, paceInfo, pad, pairedPcs, quotaProviders, r1, shortGpu, store, switchPc, t, tick, toast, transport, emo, labelled, rich, stayPut, keepPage } from '../main.js';
 import { W } from '../registry.js';
 import { discordVoiceIcons } from './discord-voice-icons.js';
 import { canKillAnywhere, dialEl, every } from './helpers.js';
@@ -244,9 +244,10 @@ function discordPage(box, o) {
   box.classList.add('dcp-box');
   const favs = (Array.isArray(o.favorites) ? o.favorites : String(o.favorites || '').split('\n')).map((f) => String(f).trim()).filter(Boolean);
   const dimFrom = Math.max(1, +o.dimFrom || 4);
-  let data = null, lastKey = '', busy = null, picked = null; // picked: the server whose channels are shown
+  let data = null, busy = null, picked = null; // picked: the server whose channels are shown
   let pendingVoice = null, readVersion = 0;
-  // Deskmate: the servers from the last time Discord was running, so the page keeps its shape (greyed out) while it is closed
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  // DeskMate: the servers from the last time Discord was running, so the page keeps its shape (greyed out) while it is closed
   let lastGood = null, lastSaved = '';
   try { lastGood = JSON.parse(localStorage.getItem('dcp-last') || 'null'); } catch (_) {}
   const remember = (s) => {
@@ -274,8 +275,10 @@ function discordPage(box, o) {
     haptic();
     const voiceKey = { mute: 'muted', deafen: 'deafened' }[action];
     ++readVersion; // Ignore a poll started before this click.
-    if (voiceKey) pendingVoice = { [voiceKey]: !data.snapshot[voiceKey] };
-    busy = action + (channel || ''); render(true);
+    // mute / deafen answer on the spot (the key flips now, the PC confirms after); the rest show they are working
+    if (voiceKey) pendingVoice = { [voiceKey]: !(pendingVoice?.[voiceKey] ?? data.snapshot[voiceKey]) };
+    else busy = action + (channel || '');
+    render();
     let confirmed = false;
     try {
       const r = await fetch(`${API}/discord/${action}` + (channel ? '?channel=' + encodeURIComponent(channel) : ''), { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS });
@@ -290,11 +293,10 @@ function discordPage(box, o) {
     } catch (_) { toast(t('panel.pcNoAnswer'), 'err'); }
     pendingVoice = null;
     if (!confirmed) {
-      render(true);
-      if (!voiceKey) await new Promise((done) => setTimeout(done, 500));
+      if (!voiceKey) await new Promise((done) => setTimeout(done, 350)); // Discord moves you, then reports it
       await load();
     }
-    busy = null; render(true);
+    busy = null; render();
   };
   // servers from the channel list, grouped by id, then your favourites in your order (fallback: the first five)
   const servers = (s) => {
@@ -314,77 +316,143 @@ function discordPage(box, o) {
     }
     return out;
   };
-  const render = (force = false) => {
-    const key = JSON.stringify([data, busy, picked, box.clientWidth, box.clientHeight]);
-    if (!force && key === lastKey) return;
-    lastKey = key;
-    if (!data) { box.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
-    if (!data.enabled) { box.replaceChildren(h('div', 'empty', t('w.discord.turnOn'))); return; }
-    const live = data.snapshot;
-    const off = !live.connected; // Discord closed (or still connecting): same page, greyed out, nothing to press
-    if (!off && live.channels?.length) remember(live);
-    if (off) picked = null;
-    const s = off ? { user: lastGood?.user, channels: lastGood?.channels || [], members: [], channelId: null, muted: false, deafened: false } : live;
-    const ctl = off ? null : data.control;
-    const inCall = !!s.channelId;
-    const muted = pendingVoice?.muted ?? s.muted;
-    const deafened = pendingVoice?.deafened ?? s.deafened;
-    const mine = servers(s);
-    const curChan = inCall ? s.channels.find((c) => c.id === s.channelId) : null;
-    const here = curChan ? mine.find((g) => g.id === (curChan.guildId || curChan.guild)) || null : null;
 
-    // the user panel (Discord's bottom-left card): name, and under it where you are and with whom
-    const names = s.members.map((m) => m.name).filter((n) => n !== s.user); // the others, like Discord's own line
-    const who = names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
-    const head = h('div', 'dcp-head',
-      h('b', 'dcp-name', s.user || 'Discord'),
-      inCall
-        ? h('span', 'dcp-where on', dcpIcon('speaker'), h('span', 'dcp-wtext', [s.channelName, curChan?.guild].filter(Boolean).join(' / ') + (who ? ' · ' + who : '')))
-        : h('span', 'dcp-where', off ? (live.error || "Discord isn't running") : 'Not in a voice channel'));
+  /* ══ the call: built once, then changed in place ═══════════════════════════════════════════════════════════
+     The old page rebuilt itself on every poll, so nothing could move: a person joining just appeared, the keys
+     blinked. Now every element lives as long as what it shows. People are kept by their Discord id; a change of
+     who is in the room animates as a change of place (the others move over, the newcomer grows into the gap),
+     and leaving is the same thing backwards. */
+  const nameEl = h('b', 'dcp-name');
+  const whereText = h('span', 'dcp-wtext');
+  const where = h('span', 'dcp-where', dcpIcon('speaker'), whereText);
+  const room = h('div', 'dcp-room');
+  const quiet = h('div', 'dcp-idle', h('b'), h('span'));
+  const stage = h('div', 'dcp-stage', room, quiet);
+  const key = (cls, action) => {
+    const b = h('button', 'dcp-key ' + cls);
+    b.type = 'button';
+    b.addEventListener('click', () => { if (!b.disabled) act(action); });
+    return b;
+  };
+  const micKey = key('dcp-mic', 'mute');
+  const headKey = key('dcp-head-k', 'deafen');
+  const leaveKey = key('dcp-leave', 'leave');
+  leaveKey.append(dcpIcon('hangup'), h('span', 'dcp-leave-t', t('w.a.leave')));
+  const keys = h('div', 'dcp-keys', micKey, headKey, leaveKey);
+  const call = h('div', 'dcp-call', h('div', 'dcp-head', nameEl, where), stage, keys);
+  const side = h('div', 'dcp-side');
+  const root = h('div', 'dcp', call, side);
+  box.replaceChildren(root);
 
-    // the call stage: one tile per person in the channel
-    const stage = h('div', 'dcp-stage' + (inCall ? '' : ' idle'));
-    if (inCall && s.members.length) {
-      stage.style.setProperty('--n', Math.min(s.members.length, 4));
-      stage.append(...s.members.map((m) => {
-        const memberMuted = m.isSelf ? muted || m.serverMuted : m.muted;
-        const memberDeafened = m.isSelf ? deafened || m.serverDeafened : m.deafened;
-        return h('div', 'dcp-tile' + (memberMuted || memberDeafened ? ' quiet' : ''),
-          avatar(m.avatar && img('user', m.id, m.avatar), m.name, 'dcp-av'),
-          h('span', 'dcp-tname', h('span', null, m.name),
-            memberDeafened ? dcpIcon('headOff', 'red') : memberMuted ? dcpIcon('micOff', 'red') : null));
-      }));
-    } else if (inCall) {
-      stage.append(h('div', 'dcp-idle', h('b', null, s.channelName || 'Voice'), h('span', null, 'Just you here')));
-    } else if (off) {
-      stage.append(h('div', 'dcp-idle', h('b', null, 'Discord is closed'), h('span', null, 'This page wakes up when you open Discord')));
-    } else {
-      stage.append(h('div', 'dcp-idle', h('b', null, 'Quiet for now'), h('span', null, 'Pick a server to join a voice channel')));
+  /* a key's icon is swapped only when its state changes, and the new one rises in (dcp-swap) */
+  const setIcon = (b, name) => {
+    if (b.dataset.icon === name) return;
+    const first = !b.dataset.icon;
+    b.dataset.icon = name;
+    const i = dcpIcon(name);
+    if (!first) i.classList.add('dcp-swap');
+    b.replaceChildren(i);
+  };
+
+  /* ── the room makes room ─────────────────────────────────────────────────────────────────────────────────
+     First, Last, Invert, Play: note where everyone is, change the row, then start each person from where they
+     were and let them glide to where they are. A person leaving is lifted out of the row first (absolute, at the
+     same spot), so the gap closes while they shrink away instead of after. */
+  const people = new Map(); // Discord user id -> { el, orb, badge, name, src }
+  const POP = 'cubic-bezier(.24, 1.34, .38, 1)'; // a little overshoot: arriving feels like popping in
+  const OUT = 'cubic-bezier(.22, 1, .36, 1)';
+  const person = (m) => {
+    const orb = h('span', 'dcp-orb');
+    // a small sound wave in the middle of whoever is talking; the dark wash keeps white bars readable on any photo
+    const wave = h('span', 'dcp-wave', h('i'), h('i'), h('i'), h('i'));
+    wave.setAttribute('aria-hidden', 'true');
+    const badge = h('span', 'dcp-badge');
+    const name = h('span', 'dcp-pname');
+    const el = h('div', 'dcp-p', h('span', 'dcp-orbwrap', orb, wave, badge), name);
+    return { el, orb, badge, name, src: undefined, badgeIcon: '' };
+  };
+  const fill = (p, m) => {
+    const src = m.avatar ? img('user', m.id, m.avatar) : null;
+    if (p.src !== src) {
+      p.src = src;
+      p.orb.textContent = (m.name || '?').trim().charAt(0).toUpperCase() || '?';
+      if (src) { const im = new Image(); im.alt = ''; im.draggable = false; im.onload = () => { if (p.src === src) p.orb.replaceChildren(im); }; im.src = src; }
     }
-
-    // the call bar: [mic | headphones]  [disconnect]
-    const cbtn = (name, onName, on, action, label) => {
-      const b = labelled(h('button', 'dcp-cb' + (on ? ' on' : '') + (busy === action ? ' busy' : ''), dcpIcon(on ? onName : name)), label);
-      if (ctl && !busy) b.addEventListener('click', () => act(action)); else b.disabled = true;
-      return b;
-    };
-    const bar = h('div', 'dcp-bar',
-      h('div', 'dcp-group',
-        cbtn('mic', 'micOff', muted, 'mute', t(muted ? 'w.a.unmuteMic' : 'w.a.muteMic')),
-        cbtn('head', 'headOff', deafened, 'deafen', t(deafened ? 'w.a.undeafen' : 'w.a.deafen'))));
-    if (inCall) {
-      const leave = labelled(h('button', 'dcp-leave' + (busy === 'leave' ? ' busy' : ''), dcpIcon('hangup')), t('w.a.leave'));
-      if (ctl && !busy) leave.addEventListener('click', () => act('leave')); else leave.disabled = true;
-      bar.append(leave);
+    if (p.name.textContent !== m.name) p.name.textContent = m.name;
+  };
+  // the orb size that fits everyone in the stage: as large as the room allows, never above 96 px
+  const fit = (n) => {
+    const w = room.clientWidth, hh = room.clientHeight;
+    if (!w || !hh || !n) return 72;
+    const gap = 14, label = 26;
+    let best = 0;
+    for (let cols = 1; cols <= n; cols++) {
+      const rows = Math.ceil(n / cols);
+      const size = Math.min((w - (cols - 1) * gap) / cols, (hh - rows * label - (rows - 1) * gap) / rows);
+      best = Math.max(best, size);
     }
+    return Math.max(36, Math.min(96, Math.floor(best)));
+  };
+  const placeRoom = (members, talking, muted, deafened) => {
+    const animate = !calm.matches && room.isConnected;
+    const before = new Map();
+    if (animate) for (const [id, p] of people) before.set(id, p.el.getBoundingClientRect());
+    const ids = new Set(members.map((m) => m.id));
+    // leaving: out of the row at the same spot, then shrink away
+    for (const [id, p] of [...people]) {
+      if (ids.has(id)) continue;
+      people.delete(id);
+      if (!animate) { p.el.remove(); continue; }
+      const r = before.get(id), base = room.getBoundingClientRect();
+      Object.assign(p.el.style, { position: 'absolute', left: `${r.left - base.left}px`, top: `${r.top - base.top}px`, width: `${r.width}px`, pointerEvents: 'none' });
+      p.el.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.4)' }], { duration: 160, easing: 'ease-in', fill: 'forwards' })
+        .finished.then(() => p.el.remove(), () => p.el.remove());
+    }
+    room.style.setProperty('--orb', fit(members.length) + 'px');
+    // everyone in Discord's order; the elements are moved, never rebuilt
+    let prev = null;
+    for (const m of members) {
+      let p = people.get(m.id);
+      const fresh = !p;
+      if (fresh) { p = person(m); people.set(m.id, p); }
+      fill(p, m);
+      const memberMuted = m.isSelf ? muted || m.serverMuted : m.muted;
+      const memberDeafened = m.isSelf ? deafened || m.serverDeafened : m.deafened;
+      // while you are muted the wave never lands on you
+      const speaking = talking.has(m.id) && !memberMuted && !memberDeafened;
+      p.el.toggleAttribute('data-talking', speaking);
+      p.el.toggleAttribute('data-quiet', memberMuted || memberDeafened);
+      p.el.toggleAttribute('data-self', !!m.isSelf);
+      const badgeIcon = memberDeafened ? 'headOff' : memberMuted ? 'micOff' : '';
+      if (p.badgeIcon !== badgeIcon) { p.badgeIcon = badgeIcon; p.badge.replaceChildren(...(badgeIcon ? [dcpIcon(badgeIcon)] : [])); p.badge.toggleAttribute('data-on', !!badgeIcon); }
+      const at = prev ? prev.nextSibling : room.firstChild;
+      if (at !== p.el) room.insertBefore(p.el, at);
+      prev = p.el;
+      if (fresh && animate) p.el.animate([{ opacity: 0, transform: 'scale(.4)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 380, easing: POP });
+    }
+    if (!animate) return;
+    // the ones who stayed glide from where they were
+    for (const [id, p] of people) {
+      const was = before.get(id);
+      if (!was) continue;
+      const now = p.el.getBoundingClientRect();
+      const dx = was.left - now.left, dy = was.top - now.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+      p.el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 320, easing: OUT });
+    }
+  };
 
-    // the server rail: your five, or one server's voice channels
-    const side = h('div', 'dcp-side');
+  let sideKey = '';
+  const renderSide = (s, off, ctl, mine, here) => {
+    const k = JSON.stringify([mine.map((g) => [g.id, g.name, g.icon, g.chans.length]), picked, busy, s.channelId, s.members.length, off, !!ctl, here?.id]);
+    if (k === sideKey) return;
+    sideKey = k;
     const show = picked && mine.find((g) => g.id === picked);
+    const kids = [];
     if (show) {
       const back = h('button', 'dcp-back', dcpIcon('back'), avatar(show.icon && img('guild', show.id, show.icon), show.name, 'dcp-gico sm'), h('b', null, show.name));
-      back.addEventListener('click', () => { haptic(); picked = null; render(true); });
-      side.append(back, h('div', 'dcp-chans', ...show.chans.map((c) => {
+      back.addEventListener('click', () => { haptic(); picked = null; render(); });
+      kids.push(back, h('div', 'dcp-chans', ...show.chans.map((c) => {
         const cur = c.id === s.channelId;
         const b = h('button', 'dcp-chan' + (cur ? ' cur' : '') + (busy === 'join' + c.id ? ' busy' : ''), dcpIcon('speaker'), h('span', null, c.name),
           cur && s.members.length ? h('small', null, String(s.members.length)) : null);
@@ -392,22 +460,113 @@ function discordPage(box, o) {
         return b;
       })));
     } else {
-      side.append(h('div', 'dcp-label', 'Servers'));
-      if (!mine.length) side.append(h('div', 'empty', off ? 'Your servers show here once Discord has run' : 'None of your favourite servers were found'));
-      side.append(...mine.map((g, i) => {
+      kids.push(h('div', 'dcp-label', 'Servers'));
+      if (!mine.length) kids.push(h('div', 'empty', off ? 'Your servers show here once Discord has run' : 'None of your favourite servers were found'));
+      kids.push(...mine.map((g, i) => {
         const b = h('button', 'dcp-server' + (i + 1 >= dimFrom ? ' dim' : '') + (g === here ? ' here' : ''),
           h('span', 'dcp-pill'),
           avatar(g.icon && img('guild', g.id, g.icon), g.name, 'dcp-gico'),
           h('span', 'dcp-stext', h('b', null, g.name), h('small', null, t(g.chans.length === 1 ? 'w.discord.channel' : 'w.discord.channels', { n: g.chans.length }))));
         if (off) b.disabled = true;
-        else b.addEventListener('click', () => { haptic(); picked = g.id; render(true); });
+        else b.addEventListener('click', () => { haptic(); picked = g.id; render(); });
         return b;
       }));
     }
-    box.replaceChildren(h('div', 'dcp' + (off ? ' off' : ''), h('div', 'dcp-call', head, stage, bar), side));
+    side.replaceChildren(...kids);
   };
-  const tick = every(1500, async () => { if (!busy) { await load(); render(); } });
-  return { update: () => { tick(); render(); } };
+
+  let inCall = false;
+  const render = () => {
+    if (!data || !data.enabled) {
+      root.hidden = true;
+      let note = box.querySelector(':scope > .empty');
+      if (!note) { note = h('div', 'empty'); box.append(note); }
+      note.textContent = data ? t('w.discord.turnOn') : t('w.loading');
+      return;
+    }
+    root.hidden = false;
+    box.querySelector(':scope > .empty')?.remove();
+    const live = data.snapshot;
+    const off = !live.connected; // Discord closed (or still connecting): same page, greyed out, nothing to press
+    if (!off && live.channels?.length) remember(live);
+    if (off) picked = null;
+    const s = off ? { user: lastGood?.user, channels: lastGood?.channels || [], members: [], channelId: null, muted: false, deafened: false } : live;
+    const ctl = off ? null : data.control;
+    inCall = !!s.channelId;
+    const muted = pendingVoice?.muted ?? s.muted;
+    const deafened = pendingVoice?.deafened ?? s.deafened;
+    const talking = new Set(off ? [] : data.speaking || []);
+    const mine = servers(s);
+    const curChan = inCall ? s.channels.find((c) => c.id === s.channelId) : null;
+    const here = curChan ? mine.find((g) => g.id === (curChan.guildId || curChan.guild)) || null : null;
+    root.classList.toggle('off', off);
+    call.toggleAttribute('data-live', inCall);
+
+    // the user panel (Discord's bottom-left card): name, and under it where you are and with whom
+    nameEl.textContent = s.user || 'Discord';
+    const names = s.members.map((m) => m.name).filter((n) => n !== s.user); // the others, like Discord's own line
+    const who = names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
+    where.classList.toggle('on', inCall);
+    whereText.textContent = inCall
+      ? [s.channelName, curChan?.guild].filter(Boolean).join(' / ') + (who ? ' · ' + who : '')
+      : off ? (live.error || "Discord isn't running") : 'Not in a voice channel';
+
+    // the room, or what to say when there is nobody to show
+    const members = inCall ? s.members : [];
+    placeRoom(members, talking, muted, deafened);
+    const [qb, qs] = quiet.children;
+    const message = inCall && !members.length ? [s.channelName || 'Voice', 'Just you here']
+      : off ? ['Discord is closed', 'This page wakes up when you open Discord']
+      : !inCall ? ['Quiet for now', 'Pick a server to join a voice channel'] : null;
+    quiet.hidden = !message;
+    if (message) { qb.textContent = message[0]; qs.textContent = message[1]; }
+
+    // the keys: mic and headphones always (Discord lets you mute outside a call too), Leave only in a call
+    setIcon(micKey, muted ? 'micOff' : 'mic');
+    setIcon(headKey, deafened ? 'headOff' : 'head');
+    micKey.classList.toggle('on', muted);
+    headKey.classList.toggle('on', deafened);
+    labelled(micKey, t(muted ? 'w.a.unmuteMic' : 'w.a.muteMic'));
+    labelled(headKey, t(deafened ? 'w.a.undeafen' : 'w.a.deafen'));
+    labelled(leaveKey, t('w.a.leave'));
+    micKey.setAttribute('aria-pressed', String(muted));
+    headKey.setAttribute('aria-pressed', String(deafened));
+    for (const b of [micKey, headKey, leaveKey]) b.disabled = !ctl || !!busy;
+    leaveKey.disabled ||= !inCall;
+    leaveKey.classList.toggle('busy', busy === 'leave');
+    keys.toggleAttribute('data-live', inCall);
+
+    renderSide(s, off, ctl, mine, here);
+  };
+
+  // while you are in a call the room follows the voice closely; otherwise a slower look is enough
+  let onScreen = false, timer = 0, stopped = false, polling = false;
+  const shown = new IntersectionObserver((entries) => {
+    onScreen = entries[entries.length - 1].intersectionRatio >= 0.5;
+    if (onScreen && !timer && !polling) { clearTimeout(timer); poll(); }
+  }, { threshold: [0, 0.5, 1] });
+  shown.observe(box);
+  const poll = async () => {
+    clearTimeout(timer); timer = 0;
+    if (stopped || polling) return;
+    polling = true;
+    try { if (!busy && !document.hidden) { await load(); render(); } } finally { polling = false; }
+    if (stopped) return;
+    timer = setTimeout(poll, !onScreen ? 4000 : inCall ? 600 : 1500);
+  };
+  // in a voice channel the page stays where it is: no idle return to Home, and rule / webhook / game switches wait
+  // (a chip says so) until you leave the call; you can still swipe away yourself
+  const stay = () => onScreen && inCall && !!data?.snapshot?.connected;
+  stayPut.add(stay);
+  keepPage.add(stay);
+  const relayout = new ResizeObserver(() => { if (people.size) room.style.setProperty('--orb', fit(people.size) + 'px'); });
+  relayout.observe(room);
+  render();
+  poll();
+  return {
+    update: () => { if (!timer && !polling && !stopped) poll(); },
+    destroy() { stopped = true; clearTimeout(timer); shown.disconnect(); relayout.disconnect(); stayPut.delete(stay); keepPage.delete(stay); },
+  };
 }
 
 // Home Assistant entities through the agent (which holds the token). Tap a light, switch, scene… to switch it,

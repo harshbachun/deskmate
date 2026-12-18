@@ -8,9 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>DeskmateAgent</AssemblyName>
     <RootNamespace>Deskmate.Agent</RootNamespace>
-    <Product>Deskmate</Product>
-    <Company>Deskmate</Company>
-    <Description>Deskmate desktop agent: feeds the Deskmate Android desk panel over USB or Wi-Fi.</Description>
+    <Product>DeskMate</Product>
+    <Company>DeskMate</Company>
+    <Description>DeskMate desktop agent: feeds the DeskMate Android desk panel over USB or Wi-Fi.</Description>
     <Version>1.0.2</Version>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
@@ -34,6 +34,7 @@
     <EmbeddedResource Include="bundle\adb\*.*" LogicalName="adb/%(Filename)%(Extension)" />
     <EmbeddedResource Include="bundle\PawnIO_setup.exe" LogicalName="PawnIO_setup.exe" Condition="Exists('bundle\PawnIO_setup.exe')" />
     <EmbeddedResource Include="bundle\Deskmate.apk" LogicalName="Deskmate.apk" Condition="Exists('bundle\Deskmate.apk')" />
+    <EmbeddedResource Include="bundle\discord.secret" LogicalName="discord.secret" Condition="Exists('bundle\discord.secret')" />
   </ItemGroup>
 
   <ItemGroup>

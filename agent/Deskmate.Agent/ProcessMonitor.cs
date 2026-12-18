@@ -216,7 +216,7 @@ public sealed class ProcessMonitor(ILogger<ProcessMonitor> log, SessionMonitor s
     /// </summary>
     public KillResult KillPid(int pid)
     {
-        if (pid == _selfPid) return new(0, 0, "that is the Deskmate agent itself");
+        if (pid == _selfPid) return new(0, 0, "that is the DeskMate agent itself");
         Process p;
         try { p = Process.GetProcessById(pid); }
         catch { return new(0, 0, "process not found"); }

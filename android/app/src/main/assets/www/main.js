@@ -1,4 +1,4 @@
-// Deskmate: core, pages, navigation and data from the agent. The widgets live in widgets/*.js;
+// DeskMate: core, pages, navigation and data from the agent. The widgets live in widgets/*.js;
 // they import what they need from here, so this module must not run code that needs them while it loads
 // (the start section at the end runs after every module has loaded).
 import { W } from './registry.js';
@@ -20,8 +20,8 @@ import './widgets/spectrum.js';
 import './widgets/valorant.js'; // A52 fork
 import './widgets/minecraft.js';
 
-// Deskmate. Pages are 12 × 6 grids of widgets, designed in the agent's settings page.
-// The panel talks to the Deskmate agent through "/agent/*", which the Android shell proxies over USB
+// DeskMate. Pages are 12 × 6 grids of widgets, designed in the agent's settings page.
+// The panel talks to the DeskMate agent through "/agent/*", which the Android shell proxies over USB
 // (adb reverse) or Wi-Fi to the computer.
 
 export const API = '/agent/api';
@@ -180,6 +180,8 @@ export function en(text) {
 const ICONS = {
   x: 'M18 6 6 18M6 6l12 12',
   hourglass: 'M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2',
+  wifi: 'M12 20h.01|M2 8.82a15 15 0 0 1 20 0|M5 12.859a10 10 0 0 1 14 0|M8.5 16.429a5 5 0 0 1 7 0',
+  usb: 'M11 7a1 1 0 1 1-2 0 1 1 0 0 1 2 0|M5 20a1 1 0 1 1-2 0 1 1 0 0 1 2 0|M4.7 19.3 19 5|m21 3-3 1 2 2Z|M9.26 7.68 5 12l2 5|m10 14 5 2 3.5-3.5|m18 12 1-1 1 1-1 1Z',
   wifiOff: 'M8.5 16.5a5 5 0 0 1 7 0M2 8.82a15 15 0 0 1 4.17-2.65M10.66 5c4.01-.36 8.14.9 11.34 3.76M16.85 11.25a10 10 0 0 1 2.22 1.68M5 13a10 10 0 0 1 5.24-2.76M12 20h.01M2 2l20 20',
   warn: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01',
   check: 'M20 6 9 17l-5-5',
@@ -318,7 +320,7 @@ const ICONS = {
 
 // Lucide shapes with several elements are stored as one path per element, joined with '|'.
 export function icon(name, cls = '') {
-  if (name === 'valorant') { // Deskmate: the VALORANT mark in its red (#ff4655), as a page icon (":valorant:")
+  if (name === 'valorant') { // DeskMate: the VALORANT mark in its red (#ff4655), as a page icon (":valorant:")
     const t = document.createElement('template'); t.innerHTML = valorantMark;
     const s = t.content.firstElementChild;
     s.setAttribute('class', 'ico ico-vl' + (cls ? ' ' + cls : '')); s.dataset.icon = name;
@@ -664,8 +666,16 @@ export function quotaProviders() { return D.quotas?.providers || []; }
 
 export function renderStatus(el, o = {}) {
   const via = transport();
-  const name = online ? (D.state?.host || 'PC') + (via === 'wifi' ? ' · ' + t('status.wiFi') : via === 'usb' ? ' · ' + t('status.usb') : '') : online === false ? t('panel.pcNotConnected') : t('panel.connecting');
-  const kids = [h('span', 'dot ' + (online ? 'on' : online === false ? 'off' : '')), h('span', null, name)];
+  // the connection is one icon: its shape says how (USB cable / Wi-Fi), its colour says how it's going
+  // (green connected, amber pulsing while connecting, red with the crossed-out Wi-Fi when the PC can't be reached)
+  const state = online ? 'on' : online === false ? 'off' : 'wait';
+  const how = via === 'usb' ? 'usb' : via === 'wifi' ? 'wifi' : 'plug';
+  const said = online ? (via === 'usb' ? t('status.usb') : via === 'wifi' ? t('status.wiFi') : D.state?.host || 'PC')
+    : online === false ? t('panel.pcNotConnected') : t('panel.connecting');
+  const conn = labelled(h('span', 'conn ' + state, icon(online === false ? 'wifiOff' : how)), said);
+  conn.setAttribute('role', 'img');
+  const kids = [conn];
+  if (online) kids.push(h('span', null, D.state?.host || 'PC'));
   const bat = phoneBattery();
   if (bat) kids.push(h('span', 'sep', '·'), h('span', null, bat));
   for (const p of quotaProviders()) {
@@ -1518,6 +1528,8 @@ export function requestBack(rule) {
 
 /** Widgets that keep their page from going home while it's on screen (each returns true to stay), e.g. VALORANT mid-game. */
 export const stayPut = new Set();
+/** Widgets that also hold back rule / webhook / game page switches while they return true (they wait, then run). */
+export const keepPage = new Set();
 /** Seconds of no touch after which this page goes home (0 = stay). */
 const idleLimit = () => pages[curPage]?.idleSec ?? dsp().idleReturnSec ?? 90;
 function idleDue() {
@@ -1595,10 +1607,17 @@ function nextRequest() {
   return navQueue.filter((r) => !blocked(r)).sort((a, b) => order[a.kind] - order[b.kind] || b.priority - a.priority || a.at - b.at)[0] || null;
 }
 
+/** A VALORANT switch to the page with the VALORANT widget (not the one back home). */
+const gameGoesFirst = (req) => req.kind === 'goto' && req.rule === 'valorant' && !!pages[req.page]?.widgets?.some((w) => w.type === 'valorant');
+
 /** Why a request has to wait, or '' when it may go. */
 function waitReason(req) {
   if (!$('approval').hidden) return 'after the permission prompt';
   if (req.kind === 'home') return '';
+  // a page that holds the panel (the Discord page while you are in a voice call): other pages wait their turn
+  // VALORANT starting is the exception: its page has the game's own voice keys, so it goes ahead even in a call
+  // (the switch home when the game closes still waits for the call to end)
+  if (req.page !== curPage && !gameGoesFirst(req)) for (const keep of keepPage) { try { if (keep()) return t('panel.inCallWait'); } catch (_) {} }
   if (pagePaused) return t('panel.pagePausedWait');
   const grace = (dsp().touchGraceSec ?? 20) * 1000;
   if (Date.now() - lastUserTouch < grace) return 'waits until you are done';

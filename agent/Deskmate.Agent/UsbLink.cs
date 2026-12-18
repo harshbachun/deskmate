@@ -7,12 +7,12 @@ namespace Deskmate.Agent;
 
 /// <summary>
 /// The phone's USB connection. "adb reverse" makes 127.0.0.1:8765 on the phone reach the computer, but that address on
-/// the phone is open to every app there, not only Deskmate. So the tunnel ends on a port of its own (not the local port
-/// the settings page, the tray and the hooks use), and every request on it must carry the key the Deskmate app made.
+/// the phone is open to every app there, not only DeskMate. So the tunnel ends on a port of its own (not the local port
+/// the settings page, the tray and the hooks use), and every request on it must carry the key the DeskMate app made.
 /// The agent reads that key over adb from a content provider that only the adb shell may read (it needs the DUMP
 /// permission, which no installed app can hold), and writes the fingerprint of its certificate there the same way.
 /// The app talks TLS to the tunnel and pins that certificate, so an app that took the phone's port 8765 before the
-/// tunnel never sees the key. Before both, the agent checks that the provider belongs to the Deskmate app: an app
+/// tunnel never sees the key. Before both, the agent checks that the provider belongs to the DeskMate app: an app
 /// that claimed the same provider name first must not be able to choose the key.
 /// With the key, the phone reaches the same paths as over Wi-Fi, plus the two only USB has: the Wi-Fi pairing data and
 /// the feed proxy.
@@ -26,7 +26,7 @@ public sealed partial class UsbLink(int port, string pin)
     public string Pin { get; } = pin;
 
     public const string Package = "app.deskmate.panel";
-    /// <summary>The content provider in the Deskmate app that hands its USB key to the adb shell.</summary>
+    /// <summary>The content provider in the DeskMate app that hands its USB key to the adb shell.</summary>
     public const string KeyUri = "content://app.deskmate.panel.usb/key";
     /// <summary>Where the agent writes its certificate's fingerprint (insert, also DUMP only).</summary>
     public const string PinUri = "content://app.deskmate.panel.usb/pin";
@@ -84,7 +84,7 @@ public sealed partial class UsbLink(int port, string pin)
 
     /// <summary>
     /// True when "dumpsys package app.deskmate.panel" lists the key provider as the app's own. Another app
-    /// could have taken the provider name while an older Deskmate without it was installed; the name can belong to one
+    /// could have taken the provider name while an older DeskMate without it was installed; the name can belong to one
     /// app only, so the app's own listing settles it. Output in any other shape counts as not the app's.
     /// </summary>
     internal static bool OwnsKeyProvider(string dumpsys) => OwnedProvider().IsMatch(dumpsys);

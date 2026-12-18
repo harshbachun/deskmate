@@ -25,7 +25,8 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     private static readonly string ExeName = OperatingSystem.IsWindows() ? "DeskmateAgent.exe" : "DeskmateAgent";
     private static readonly string Downloads = Path.Combine(AppPaths.LocalDir, "updates");
     internal string DownloadsDir { get; init; } = Downloads;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    // long enough for the 80 MB agent on a slow line; a stalled download is caught sooner by StallTimeout
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(30) };
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private Release? _latest;
@@ -110,7 +111,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     {
         try
         {
-            // Deskmate never fetches releases from anywhere. The phone app it keeps up to date is the one built into
+            // DeskMate never fetches releases from anywhere. The phone app it keeps up to date is the one built into
             // this exe (Deskmate.apk), with the agent's own version number: a phone on USB with an older app gets it.
             _state = "idle"; _error = null;
             using (var apk = AppPaths.Resource(EmbeddedApk))
@@ -150,6 +151,12 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
             if (_state == "restarting") return;
             var attempted = false;
             var failed = false;
+            // say why nothing happened instead of leaving the button without an answer
+            var skipped = new List<string>();
+            if (s.AppUpdate && !adb.Connected)
+                skipped.Add("The phone app was not updated: " + (adb.UsbProblem ?? "no phone is connected over USB. Plug it in with USB debugging on and allow this computer on the phone."));
+            if (s.AgentUpdate && !RunningInstalled)
+                skipped.Add("The agent was not updated: this copy is not the installed one (" + InstallDir + ").");
             if (s.AppUpdate && adb.Connected)
             {
                 attempted = true;
@@ -170,6 +177,12 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
             // A phone still waiting for its retry (unplugged during this round, so nothing was installed on it) keeps the
             // reason its update failed: the update stays pending in Status and needs that explanation next to it.
             if (attempted && !failed && !PhoneRetryPending) _error = null;
+            if (skipped.Count > 0 && !failed)
+            {
+                var reason = string.Join(" ", skipped);
+                if (reason != _error) log.LogInformation("update: {Reason}", reason); // automatic updates retry every minute
+                _error = reason;
+            }
         }
         catch (Exception ex)
         {
@@ -196,7 +209,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         {
             _state = "installing the phone app";
             if (_latest is null) { await CheckCoreAsync(ct); _state = "installing the phone app"; } // not CheckAsync: this method already holds the gate
-            if (_latest?.Apk is null) return "this build of Deskmate does not include the phone app";
+            if (_latest?.Apk is null) return "this build of DeskMate does not include the phone app";
             var apk = await VerifiedDownloadAsync(_latest.Apk, $"Deskmate-{_latest.Version}.apk", ct);
             var adbExe = AdbReverse.FindAdb(cfg.Get().AdbPath) ?? throw new InvalidOperationException("adb not found");
             var failed = new List<string>();
@@ -303,20 +316,30 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         var path = Path.Combine(DownloadsDir, name);
         if (File.Exists(path)) return path;
         var tmp = path + ".part";
-        try { await DownloadToAsync(url, null, tmp, ct); }
-        catch (Exception ex) when (Transient(ex, ct) && _apiUrls.TryGetValue(url, out var api))
+        try
         {
-            // github.com's download links sometimes answer 504 while the API serves the same file fine
-            log.LogInformation("download of {Name} failed ({Msg}); trying the GitHub API", name, ex.Message);
-            try { await DownloadToAsync(api, "application/octet-stream", tmp, ct); }
-            catch (Exception ex2) when (Transient(ex2, ct))
+            try { await DownloadToAsync(url, null, tmp, ct); }
+            catch (Exception ex) when (Transient(ex, ct) && _apiUrls.TryGetValue(url, out var api))
             {
-                var token = await GhTokenAsync(ct);
-                if (token is null) throw;
-                await DownloadToAsync(api, "application/octet-stream", tmp, ct, token);
+                // github.com's download links sometimes answer 504 while the API serves the same file fine
+                log.LogInformation("download of {Name} failed ({Msg}); trying the GitHub API", name, ex.Message);
+                try { await DownloadToAsync(api, "application/octet-stream", tmp, ct); }
+                catch (Exception ex2) when (Transient(ex2, ct))
+                {
+                    var token = await GhTokenAsync(ct);
+                    if (token is null) throw;
+                    await DownloadToAsync(api, "application/octet-stream", tmp, ct, token);
+                }
             }
+            File.Move(tmp, path, true);
         }
-        File.Move(tmp, path, true);
+        catch
+        {
+            // a half-downloaded file must never be mistaken for a finished one
+            try { File.Delete(tmp); } catch { }
+            log.LogWarning("download of {Name} failed; the partial file was removed", name);
+            throw;
+        }
         return path;
     }
 
@@ -325,19 +348,25 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     /// then the request is repeated with the GitHub CLI's token, if gh is installed and signed in. The token is sent to
     /// api.github.com only (.NET drops the Authorization header when it follows a redirect to the download host).
     /// </summary>
-    private async Task<string> ApiStringAsync(string url, CancellationToken ct)
+    private async Task<string> ApiStringAsync(string url, CancellationToken outer)
     {
+        // API answers are small: they keep a short limit of their own (the client's is long, for downloads)
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(outer);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = limit.Token;
         try { return await _http.GetStringAsync(url, ct); }
-        catch (Exception ex) when (Transient(ex, ct))
+        catch (Exception ex) when (Transient(ex, outer))
         {
-            var token = await GhTokenAsync(ct);
+            var token = await GhTokenAsync(outer);
             if (token is null) throw;
             log.LogInformation("GitHub API without a token failed ({Msg}); retrying with the gh CLI's token", ex.Message);
+            using var retry = CancellationTokenSource.CreateLinkedTokenSource(outer);
+            retry.CancelAfter(TimeSpan.FromSeconds(60));
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             if (IsGitHubApi(url)) req.Headers.Authorization = new("Bearer", token);
-            using var res = await _http.SendAsync(req, ct);
+            using var res = await _http.SendAsync(req, retry.Token);
             res.EnsureSuccessStatusCode();
-            return await res.Content.ReadAsStringAsync(ct);
+            return await res.Content.ReadAsStringAsync(retry.Token);
         }
     }
 
@@ -362,16 +391,42 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         catch (Exception) when (!ct.IsCancellationRequested) { return null; }
     }
 
+    /// <summary>A download that receives no bytes for this long is given up (a stalled connection never ends by itself).</summary>
+    internal static TimeSpan StallTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
     private async Task DownloadToAsync(string url, string? accept, string file, CancellationToken ct, string? token = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         if (accept is not null) { req.Headers.Accept.Clear(); req.Headers.Accept.ParseAdd(accept); }
         if (token is not null && IsGitHubApi(url)) req.Headers.Authorization = new("Bearer", token);
-        using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        res.EnsureSuccessStatusCode();
-        await using var src = await res.Content.ReadAsStreamAsync(ct);
-        await using var dst = File.Create(file);
-        await src.CopyToAsync(dst, ct);
+        log.LogInformation("downloading {Url}", url);
+        // restarted on every chunk: it fires only when nothing arrives for StallTimeout
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stall.CancelAfter(StallTimeout);
+        try
+        {
+            using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+            res.EnsureSuccessStatusCode();
+            await using var src = await res.Content.ReadAsStreamAsync(stall.Token);
+            await using var dst = File.Create(file);
+            await CopyWithStallAsync(src, dst, stall, StallTimeout, stall.Token);
+        }
+        catch (OperationCanceledException) when (stall.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            log.LogWarning("download of {Url} stalled: no data for {Seconds} s", url, (int)StallTimeout.TotalSeconds);
+            throw new HttpRequestException($"the download stalled (no data for {(int)StallTimeout.TotalSeconds} s)");
+        }
+    }
+
+    internal static async Task CopyWithStallAsync(Stream src, Stream dst, CancellationTokenSource stall, TimeSpan timeout, CancellationToken token)
+    {
+        var buffer = new byte[81920];
+        int n;
+        while ((n = await src.ReadAsync(buffer, token)) > 0)
+        {
+            stall.CancelAfter(timeout);
+            await dst.WriteAsync(buffer.AsMemory(0, n), token);
+        }
     }
 
     /// <summary>Removes *.old files left behind by the previous update, plus old downloads.</summary>

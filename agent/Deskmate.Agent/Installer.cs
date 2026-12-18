@@ -34,9 +34,9 @@ internal static class Installer
             {
                 var installed = FileVersionInfo.GetVersionInfo(Target).ProductVersion?.Split('+')[0] ?? "?";
                 var question = installed == AppPaths.Version
-                    ? $"Deskmate {installed} is already installed. Reinstall it from this file?"
-                    : $"Replace Deskmate {installed} with {AppPaths.Version}?";
-                if (MessageBox.Show(question + "\n\nDeskmate will close and start again; your settings are kept.", "Deskmate",
+                    ? $"DeskMate {installed} is already installed. Reinstall it from this file?"
+                    : $"Replace DeskMate {installed} with {AppPaths.Version}?";
+                if (MessageBox.Show(question + "\n\nDeskMate will close and start again; your settings are kept.", "DeskMate",
                         MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
                 // Windows lets a running exe be renamed, so the old file moves aside first (the agent deletes *.old
                 // files later). An earlier .old may still be in use by the elevated sensor reader: then a new name.
@@ -58,15 +58,15 @@ internal static class Installer
             }
             Process.Start(new ProcessStartInfo(Target) { UseShellExecute = false, WorkingDirectory = AppPaths.InstallDir });
             if (firstInstall)
-                MessageBox.Show("Deskmate is installed and running: look for its icon in the taskbar's notification area.\n\n" +
-                    "Next: install the Deskmate app on your Android phone. Turn on USB debugging on the phone (Settings › " +
-                    "Developer options), plug it in with USB and accept the prompt on the phone; Deskmate installs the app by itself.\n\n" +
-                    "Deskmate starts with Windows. You can find it in the Start menu, too.", "Deskmate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("DeskMate is installed and running: look for its icon in the taskbar's notification area.\n\n" +
+                    "Next: install the DeskMate app on your Android phone. Turn on USB debugging on the phone (Settings › " +
+                    "Developer options), plug it in with USB and accept the prompt on the phone; DeskMate installs the app by itself.\n\n" +
+                    "DeskMate starts with Windows. You can find it in the Start menu, too.", "DeskMate", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Deskmate could not be installed: " + ex.Message + "\n\nTo run it without installing, start it with --portable.",
-                "Deskmate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("DeskMate could not be installed: " + ex.Message + "\n\nTo run it without installing, start it with --portable.",
+                "DeskMate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -101,7 +101,7 @@ internal static class Installer
             dynamic lnk = shell.CreateShortcut(path);
             lnk.TargetPath = Target;
             lnk.WorkingDirectory = AppPaths.InstallDir;
-            lnk.Description = "Deskmate";
+            lnk.Description = "DeskMate";
             lnk.Save();
         }
         catch { } // a missing shortcut is not worth failing the install over

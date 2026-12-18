@@ -3,7 +3,7 @@
 #   .\build-release.ps1 -Signing <folder with signing.properties>
 #
 # signing.properties (kept outside the repo) holds storeFile, storePassword, keyAlias, keyPassword for the phone app's
-# release key. Needs: .NET 10 SDK, JDK 17 (JAVA_HOME) and the Android SDK (ANDROID_HOME).
+# release key, and discord.secret the shared DeskMate Discord app's client secret. Needs: .NET 10 SDK, JDK 17 (JAVA_HOME) and the Android SDK (ANDROID_HOME).
 # Downloads into agent/Deskmate.Agent/bundle (ignored by git): Google's adb (platform-tools) and the PawnIO setup.
 [CmdletBinding()]
 param(
@@ -72,6 +72,10 @@ Copy-Item $apkOut (Join-Path $bundle 'Deskmate.apk') -Force
 Copy-Item $apkOut (Join-Path $dist "Deskmate-$version.apk") -Force
 
 # --- PC app ------------------------------------------------------------------------------------------------------------
+# discord.secret in the signing folder: the shared DeskMate Discord app's client secret (only its App Testers can log in)
+$discordSecret = Join-Path (Resolve-Path $Signing).Path 'discord.secret'
+if (-not (Test-Path $discordSecret)) { throw "Missing $discordSecret (the DeskMate Discord app's client secret)." }
+Copy-Item $discordSecret (Join-Path $bundle 'discord.secret') -Force
 dotnet publish (Join-Path $root 'agent/Deskmate.Agent') -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
     -p:DebugType=none -o (Join-Path $root 'agent/publish')

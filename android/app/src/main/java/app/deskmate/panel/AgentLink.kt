@@ -22,7 +22,7 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * Connection to the Deskmate agent on the PC.
+ * Connection to the DeskMate agent on the PC.
  *
  * 1. USB: https://127.0.0.1:8765, tunnelled by "adb reverse" while the cable is plugged in. Every app on the phone can
  *    reach that address, so the TLS certificate is pinned (the agent writes the pin over adb) and each request carries
@@ -375,7 +375,7 @@ class AgentLink(private val context: Context) {
 
     /** Why a pairing failed, so the shell can say it in the phone's language instead of English inside a dialog. */
     sealed class PairFailure {
-        /** No address answered: not the same network, or the firewall blocked Deskmate. */
+        /** No address answered: not the same network, or the firewall blocked DeskMate. */
         data class Unreachable(val pc: String, val hosts: List<String>) : PairFailure()
 
         /** The agent refused the one-time code (it works once, for five minutes). */
@@ -413,7 +413,7 @@ class AgentLink(private val context: Context) {
 
             /**
              * Only the addresses the agent offers: private network (10/8, 172.16/12, 192.168/16) and Tailscale
-             * (100.64/10) IPv4. A link pointing anywhere else is not a Deskmate pairing link.
+             * (100.64/10) IPv4. A link pointing anywhere else is not a DeskMate pairing link.
              */
             fun isLocalAddress(host: String): Boolean {
                 val p = host.split('.')

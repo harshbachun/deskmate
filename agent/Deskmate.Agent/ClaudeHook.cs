@@ -45,7 +45,7 @@ public static class ClaudeHook
                 hookEventName = "PermissionRequest",
                 decision = decision == "allow"
                     ? (object)new { behavior = "allow" }
-                    : new { behavior = "deny", message = "Denied from the Deskmate panel." },
+                    : new { behavior = "deny", message = "Denied from the DeskMate panel." },
             },
         };
     }
@@ -146,7 +146,7 @@ public static class ClaudeHook
         catch { return false; }
     }
 
-    /// <summary>Adds (or, with install = false, removes) the Deskmate hook, keeping everything else and a backup.</summary>
+    /// <summary>Adds (or, with install = false, removes) the DeskMate hook, keeping everything else and a backup.</summary>
     public static string? Configure(bool install, int port, int timeoutSec) =>
         Configure(install, port, timeoutSec, SettingsPath);
 

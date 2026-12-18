@@ -23,19 +23,18 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
   label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
   input, select { background: #0b0f14; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; font: inherit; }
-  .slider { display: grid; grid-template-columns: 150px 1fr 64px; align-items: center; gap: 10px; margin: 6px 0; }
-  .slider span { color: var(--muted); } .slider output { text-align: right; font-variant-numeric: tabular-nums; }
-  input[type=range] { padding: 0; accent-color: var(--accent); }
-  pre { margin: 0; background: #0b0f14; border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; font-size: 12px; }
-  .row { display: flex; gap: 8px; margin-top: 8px; }
   .hint { color: var(--muted); margin: 0; }
-  h3.group { font-size: 12px; color: var(--ink); margin: 14px 0 4px; } h3.group:first-child { margin-top: 0; }
+  .sliders { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .sl { display: grid; grid-template-columns: 150px 1fr 56px; align-items: center; gap: 8px; flex-direction: row; }
+  .sl input { padding: 0; accent-color: var(--accent); }
+  .sl output { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+  pre { background: #0b0f14; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 10px 0 8px; font: 11.5px/1.45 ui-monospace, Consolas, monospace; color: #cfd6de; white-space: pre; overflow-x: auto; }
 </style>
 </head>
 <body>
 <main>
   <div class="stage">
-    <div class="frame-wrap" id="wrap" style="--z:1"><iframe id="panel" src="./" title="Deskmate panel"></iframe></div>
+    <div class="frame-wrap" id="wrap" style="--z:1"><iframe id="panel" src="./" title="DeskMate panel"></iframe></div>
     <div class="bar">
       <label style="flex-direction:row;align-items:center;gap:6px">Zoom
         <select id="zoom"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option></select></label>
@@ -47,7 +46,7 @@
   <aside>
     <section>
       <h1>VALORANT card preview</h1>
-      <p class="hint">The real panel with demo game states. Sliders change the page live. Nothing is saved to Deskmate until the values below are put in <code>style.css</code>.</p>
+      <p class="hint">The real panel with demo game states. The layout comes from <code>style.css</code>.</p>
     </section>
     <section>
       <h2>Game state</h2>
@@ -66,87 +65,136 @@
         <label>Party size <input id="party" type="number" min="1" max="5" value="3"></label>
         <label>Party max <input id="partyMax" type="number" min="1" max="5" value="5"></label>
         <label>Elapsed (min) <input id="mins" type="number" min="0" max="90" value="14"></label>
+        <label>Match result <select id="result"><option value="win">Win</option><option value="loss">Loss</option><option value="draw">Draw</option></select></label>
       </div>
     </section>
     <section>
-      <h2>Layout</h2>
-      <div id="sliders"></div>
-      <div class="row"><button class="btn" id="reset">Reset to release values</button></div>
-    </section>
-    <section>
-      <h2>Values to release</h2>
-      <pre id="out"></pre>
-      <div class="row"><button class="btn" id="copy">Copy</button></div>
+      <h2>Match history design</h2>
+      <p class="hint" style="margin-bottom:10px">Live on the panel. Paste the block below into <code>style.css</code> <code>:root</code> to keep it.</p>
+      <div class="sliders" id="sliders"></div>
+      <pre id="css"></pre>
+      <div style="display:flex;gap:8px"><button class="btn" id="copy">Copy</button><button class="btn" id="reset">Reset</button></div>
     </section>
   </aside>
 </main>
 <script>
-// Each slider is one CSS variable from style.css (the defaults there are the release values).
-const VARS = [
-  ['--vl-top-h', 'Card height (running)', 60, 240, 1, 'px', 130],
-  ['--vl-peek', 'Stats peek below buttons', 0, 60, 1, 'px', 16],
-  ['--vl-btn-min', 'Buttons min height', 60, 260, 1, 'px', 120],
-  ['--vl-grad-solid', 'Gradient solid to', 0, 100, 1, '%', 41],
-  ['--vl-grad-clear', 'Gradient clear from', 0, 100, 1, '%', 92],
-  ['--vl-map-w', 'Map image width', 20, 100, 1, '%', 62],
-  ['--vl-map-x', 'Map focus X', 0, 100, 1, '%', 50],
-  ['--vl-map-y', 'Map focus Y', 0, 100, 1, '%', 50],
-  ['--vl-map-bright', 'Map brightness', 0.2, 1.5, 0.05, '', 1],
-  ['--vl-text-w', 'Text column width', 30, 80, 1, '%', 42],
-  ['--vl-word-h', 'Wordmark height', 6, 30, 1, 'px', 10],
-  ['--vl-tile', 'V square size', 24, 120, 1, 'px', 87],
-  ['--vl-tile-x', 'V square position', -40, 500, 1, 'px', 0],
-  ['--vl-tile-tint', 'V square tint', 0, 1, 0.01, '', 0.68],
-  ['--vl-tile-blur', 'V square blur', 0, 30, 1, 'px', 5],
-  ['--vl-mark-h', 'V mark height', 10, 80, 1, 'px', 45],
-  ['--vl-m1-size', 'Line 1 text size', 10, 32, 1, 'px', 20],
-  ['--vl-m2-size', 'Line 2 text size', 9, 26, 1, 'px', 15],
-  // in lobby (moving one of these shows the lobby state)
-  ['--vl-lobby-h', 'Card height', 40, 240, 1, 'px', 130, 'lobby'],
-  ['--vl-lobby-tile', 'V square size', 20, 140, 1, 'px', 87, 'lobby'],
-  ['--vl-lobby-tile-x', 'V square position', -40, 500, 1, 'px', 4, 'lobby'],
-  ['--vl-lobby-mark-h', 'V mark height', 8, 100, 1, 'px', 45, 'lobby'],
-  ['--vl-lobby-word-h', 'Wordmark height', 6, 30, 1, 'px', 10, 'lobby'],
-  ['--vl-lobby-m1', 'Line 1 text size', 10, 32, 1, 'px', 20, 'lobby'],
-  ['--vl-lobby-m2', 'Line 2 text size', 9, 26, 1, 'px', 15, 'lobby'],
-  ['--vl-lobby-gap', 'Space after square', 0, 60, 1, 'px', 21, 'lobby'],
-  // not running (moving one of these shows the not-running state)
-  ['--vl-top-off-h', 'Card height', 32, 140, 1, 'px', 85, 'off'],
-  ['--vl-off-tile', 'V square size', 20, 140, 1, 'px', 61, 'off'],
-  ['--vl-off-tile-x', 'V square position', -40, 500, 1, 'px', -29, 'off'],
-  ['--vl-off-mark-h', 'V mark height', 8, 100, 1, 'px', 31, 'off'],
-  ['--vl-off-word-h', 'Wordmark height', 6, 30, 1, 'px', 22, 'off'],
-  ['--vl-off-text', '"Not running" size', 9, 30, 1, 'px', 15, 'off'],
-  ['--vl-off-gap', 'Spacing', 0, 40, 1, 'px', 13, 'off'],
-  ['--vl-off-pad', 'Side padding', 0, 40, 1, 'px', 40, 'off'],
-];
 const MAPS = ['Abyss', 'Ascent', 'Bind', 'Breeze', 'Corrode', 'Fracture', 'Haven', 'Icebox', 'Lotus', 'Pearl', 'Split', 'Summit', 'Sunset'];
 const KEY = 'deskmate.vlPreview';
 const $ = (id) => document.getElementById(id);
 const iframe = $('panel');
-let st = { state: 'ingame', vals: {}, demo: {} };
+let st = { state: 'ingame', demo: {}, vals: {} };
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (_) {}
+if (!st.vals || typeof st.vals !== 'object') st.vals = {};
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (_) {} };
 
 $('map').innerHTML = MAPS.map((m) => `<option${m === 'Summit' ? ' selected' : ''}>${m}</option>`).join('');
-const demoFields = ['map', 'mode', 'ally', 'enemy', 'party', 'partyMax', 'mins'];
+const demoFields = ['map', 'mode', 'ally', 'enemy', 'party', 'partyMax', 'mins', 'result'];
 for (const f of demoFields) {
   if (st.demo[f] != null) $(f).value = st.demo[f];
   $(f).addEventListener('input', () => { st.demo[f] = $(f).value; save(); nudge(); });
 }
+
+// demo "last match" for the Match history card (agent ids are real valorant-api UUIDs; the icons 404 through the
+// preview proxy until the agent serves them, so the letter-disc fallback is what shows)
+const AG = {
+  Jett: 'add6443a-41bd-e414-f6ad-e58d267f4e95', Reyna: 'a3bfb853-43b2-7238-a4f1-ad90e9e46bcc', Sage: '569fdd95-4d10-43ab-ca70-79becc718b46',
+  Omen: '8e253930-4c05-31dd-1b6c-968525494517', Sova: '320b2a48-4d9b-a075-30f1-1f93a9b638fa', Killjoy: '1e58de9c-4950-5125-93e9-a0aee9f98746',
+  Raze: 'f94c3b30-42be-e959-889c-5aa313dba261', Viper: '707eab51-4836-f488-046a-cda6bf494859', Cypher: '117ed9e3-49f3-6512-3ccf-0cada7e3823b',
+  Breach: '5f8d3a7f-467b-97f3-062c-13acf203c006', Skye: '6f2a04ca-43e0-be17-7f36-b3908627744d', Phoenix: 'eb93336a-449b-9c1b-0a54-a891f7921d69',
+};
+const TIER = { 0: 'Unranked', 6: 'Iron 3', 9: 'Bronze 3', 11: 'Silver 2', 13: 'Gold 1', 15: 'Gold 3', 16: 'Platinum 1', 18: 'Platinum 3',
+  19: 'Diamond 1', 21: 'Diamond 3', 22: 'Ascendant 1', 24: 'Ascendant 3', 25: 'Immortal 1', 27: 'Radiant' };
+const pl = (name, tag, agent, ally, k, d, a, tier, me = false) =>
+  ({ name, tag, agent, agentId: AG[agent], ally, me, kills: k, deaths: d, assists: a, tier, tierName: tier == null ? null : TIER[tier] });
+const demoStats = (d) => {
+  const res = d.result || 'win', won = res === 'win' ? true : res === 'loss' ? false : null;
+  const [rw, rl] = res === 'win' ? [13, 9] : res === 'loss' ? [9, 13] : [12, 12];
+  const players = [
+    pl('PixelMango', 'EUW', 'Jett', true, 21, 14, 4, 22),
+    pl('quietstorm', '0420', 'Omen', true, 16, 15, 9, 18),
+    pl('Lumen', '7777', 'Killjoy', true, 11, 12, 6, null),
+    pl('deskmate', 'A52', 'Sova', true, 7, 13, 5, 15, true),
+    pl('a_really_long_player_name_here', 'NA1', 'Sage', true, 4, 16, 12, 0),
+    pl('Vandal Enjoyer', 'TR1', 'Reyna', false, 24, 15, 3, 25),
+    pl('kiwi', 'kiwi', 'Raze', false, 17, 16, 5, 21),
+    pl('noScope', '1337', 'Viper', false, 13, 15, 8, 27),
+    pl('Haruto', 'JP1', 'Cypher', false, 9, 14, 4, 11),
+    pl('BreachMain', 'flash', 'Breach', false, 6, 17, 10, null),
+  ];
+  const me = players.find((p) => p.me);
+  const now = Date.now(), date = new Date().toISOString().slice(0, 10), t0 = Math.floor(now / 3600e3) * 3600e3; // stable per hour
+  return {
+    ready: true, provider: 'demo', account: 'deskmate#A52', updatedAt: now - 47000, error: null,
+    last: { id: 'demo-' + res, startedAt: t0 - 3 * 3600e3, map: 'Icebox', mode: d.mode || 'Unrated', agent: me.agent, agentId: me.agentId,
+      kills: me.kills, deaths: me.deaths, assists: me.assists, won, roundsWon: rw, roundsLost: rl,
+      kd: +(me.kills / me.deaths).toFixed(2), deathless: false, durationMs: (39 * 60 + 12) * 1000, players },
+    today: { date, wins: 3, losses: 2, draws: res === 'draw' ? 1 : 0, matches: res === 'draw' ? 6 : 5 },
+  };
+};
 
 // what the widget gets instead of /api/valorant (it reads window.parent.__vlDemo on every poll)
 window.__vlDemo = (real) => {
   if (st.state === 'live') return real;
   const d = Object.fromEntries(demoFields.map((f) => [f, $(f).value]));
   const since = Date.now() - (+d.mins || 0) * 60000;
-  if (st.state === 'off') return { ...real, game: { running: false }, presence: null };
+  const stats = demoStats(d);
+  if (st.state === 'off') return { ...real, game: { running: false }, presence: null, stats };
   const p = { status: 'In lobby', loop: 'MENUS', map: null, mapImage: false, mode: d.mode, ally: null, enemy: null,
     partySize: +d.party, maxPartySize: +d.partyMax, since };
   if (st.state === 'pregame') Object.assign(p, { status: 'Agent select', loop: 'PREGAME', map: d.map, mapImage: true });
   if (st.state === 'ingame') Object.assign(p, { status: 'In game', loop: 'INGAME', map: d.map, mapImage: true, ally: +d.ally, enemy: +d.enemy });
-  return { ...real, game: { running: true, since }, presence: p };
+  return { ...real, game: { running: true, since }, presence: p, stats };
 };
+
+// ---- Match history design: sliders on the panel's :root (defaults = style.css :root) ----
+const SLIDERS = [
+  ['--vl-h-me-icon', 'My agent icon', 20, 56, 1, 'px', 30],
+  ['--vl-h-pill', 'Score pill text', 10, 22, 0.5, 'px', 15],
+  ['--vl-h-top-text', 'Line 1 text', 10, 18, 0.5, 'px', 13],
+  ['--vl-h-team-h', 'Team header height', 18, 40, 1, 'px', 33],
+  ['--vl-h-ally-hue', 'My team hue', 0, 360, 1, '', 182],
+  ['--vl-h-ally-tint', 'My team tint', 0, 1, 0.05, '', 1],
+  ['--vl-h-enemy-hue', 'Enemy hue', 0, 360, 1, '', 350],
+  ['--vl-h-enemy-tint', 'Enemy tint', 0, 1, 0.05, '', 1],
+  ['--vl-h-row-h', 'Row height', 22, 44, 1, 'px', 30],
+  ['--vl-h-row-icon', 'Row agent icon', 14, 36, 1, 'px', 22],
+  ['--vl-h-rank-icon', 'Rank icon', 10, 30, 1, 'px', 18],
+  ['--vl-h-name', 'Name text', 10, 18, 0.5, 'px', 13],
+  ['--vl-h-kda', 'K / D / A text', 10, 18, 0.5, 'px', 13],
+  ['--vl-h-kda-w', 'K / D / A column', 56, 120, 1, 'px', 76],
+  ['--vl-h-radius', 'Corner radius', 0, 20, 1, 'px', 10],
+  ['--vl-h-me-hi', 'My row highlight', 0, 0.3, 0.01, '', 0.08],
+];
+const valOf = (s) => (st.vals[s[0]] != null ? +st.vals[s[0]] : s[6]);
+const applyVals = () => {
+  const root = iframe.contentDocument?.documentElement; if (!root) return;
+  for (const s of SLIDERS) {
+    if (st.vals[s[0]] != null) root.style.setProperty(s[0], valOf(s) + s[5]); else root.style.removeProperty(s[0]);
+  }
+};
+const showCss = () => { $('css').textContent = ':root {\n' + SLIDERS.map((s) => `  ${s[0]}: ${valOf(s)}${s[5]};`).join('\n') + '\n}'; };
+const outs = {};
+for (const s of SLIDERS) {
+  const [v, label, min, max, step, unit] = s;
+  const lab = document.createElement('label'); lab.className = 'sl';
+  const inp = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: valOf(s) });
+  const out = document.createElement('output'); out.textContent = valOf(s) + unit; outs[v] = [inp, out];
+  inp.addEventListener('input', () => { st.vals[v] = +inp.value; out.textContent = inp.value + unit; save(); applyVals(); showCss(); });
+  lab.append(Object.assign(document.createElement('span'), { textContent: label }), inp, out);
+  $('sliders').append(lab);
+}
+$('reset').addEventListener('click', () => {
+  st.vals = {}; save();
+  for (const s of SLIDERS) { const [inp, out] = outs[s[0]]; inp.value = s[6]; out.textContent = s[6] + s[5]; }
+  applyVals(); showCss();
+});
+$('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('css').textContent); $('copy').textContent = 'Copied'; } catch (_) { $('copy').textContent = 'Copy failed'; }
+  setTimeout(() => { $('copy').textContent = 'Copy'; }, 1200);
+});
+showCss();
+iframe.addEventListener('load', () => { applyVals(); setTimeout(applyVals, 800); });
+applyVals();
 
 const states = $('states');
 const showState = () => states.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.s === st.state));
@@ -155,33 +203,6 @@ const nudge = () => { try { iframe.contentWindow.dispatchEvent(new Event('vl-dem
 states.addEventListener('click', (e) => { const s = e.target.dataset?.s; if (s) { st.state = s; save(); showState(); nudge(); } });
 showState();
 
-// sliders
-const cur = (v) => (st.vals[v[0]] ?? v[6]);
-const css = (v) => cur(v) + v[5];
-const apply = () => {
-  const root = iframe.contentDocument?.documentElement;
-  if (root) for (const v of VARS) root.style.setProperty(v[0], css(v));
-  $('out').textContent = ':root {\n' + VARS.map((v) => `  ${v[0]}: ${css(v)};`).join('\n') + '\n}';
-};
-$('sliders').append(...VARS.flatMap((v, i) => {
-  const head = (text) => { const h = document.createElement('h3'); h.className = 'group'; h.textContent = text; return h; };
-  const TITLES = { run: 'In match / agent select (map shown)', lobby: 'In lobby', off: 'Not running' };
-  const before = i === 0 || v[7] !== VARS[i - 1][7] ? [head(TITLES[v[7] || 'run'])] : [];
-  const row = document.createElement('div'); row.className = 'slider';
-  row.innerHTML = `<span>${v[1]}</span><input type="range" min="${v[2]}" max="${v[3]}" step="${v[4]}"><output></output>`;
-  const r = row.querySelector('input'), o = row.querySelector('output');
-  const show = () => { r.value = cur(v); o.textContent = css(v); };
-  r.addEventListener('input', () => {
-    st.vals[v[0]] = +r.value; save(); o.textContent = css(v); apply();
-    // a slider shows the state it belongs to
-    const want = v[7] === 'off' ? 'off' : v[7] === 'lobby' ? 'lobby' : st.state === 'pregame' || st.state === 'ingame' ? null : 'ingame';
-    if (want && st.state !== want) { st.state = want; save(); showState(); nudge(); }
-  });
-  show(); row._show = show;
-  return [...before, row];
-}));
-$('reset').addEventListener('click', () => { st.vals = {}; save(); document.querySelectorAll('.slider').forEach((r) => r._show()); apply(); });
-$('copy').addEventListener('click', () => navigator.clipboard?.writeText($('out').textContent));
 $('zoom').addEventListener('change', () => $('wrap').style.setProperty('--z', $('zoom').value));
 
 // keep the panel on the VALORANT page, awake
@@ -191,7 +212,6 @@ fetch('/api/settings').then((r) => r.json()).then((c) => {
 }).catch(() => {});
 const hold = () => {
   const doc = iframe.contentDocument; if (!doc) return;
-  apply();
   doc.body?.classList.remove('dimmed');
   const night = doc.getElementById('night'); if (night) night.style.display = 'none'; // night mode would hide the card here
   const pager = doc.getElementById('pager');
@@ -202,7 +222,6 @@ const hold = () => {
 };
 iframe.addEventListener('load', () => setTimeout(hold, 800));
 setInterval(hold, 1500);
-apply();
 </script>
 </body>
 </html>

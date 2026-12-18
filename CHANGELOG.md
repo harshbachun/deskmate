@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-18)
 
 - Minecraft Map page and widget: the live world map from the Live Map mod for Minecraft (Fabric), with your position and Xaero's Minimap waypoints, relayed by the agent over the phone's USB or Wi-Fi link. See [docs/MINECRAFT.md](docs/MINECRAFT.md).
 - Discord: one shared DeskMate app. Friends no longer make their own Discord application; they get added as testers, turn on **Connect to Discord** and click Authorize. The DeskMate app's ID and secret are built in (the secret only at release build time, from the signing folder).

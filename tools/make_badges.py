@@ -17,7 +17,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 from fontTools import subset
 
-RELEASE = 'v1.0.2'
+RELEASE = 'v1.1.0'
 LABEL_BG = '#555'
 LABEL_FONT = 'Verdana, Geneva, "DejaVu Sans", sans-serif'
 MONO_ADVANCE = 0.6  # JetBrains Mono: every glyph is 600/1000 em wide

@@ -176,7 +176,12 @@ class MainActivity : Activity(), SensorEventListener {
      */
     private fun fromPanel(req: WebResourceRequest): Boolean =
         req.requestHeaders.keys.any { it.equals(PANEL_HEADER, ignoreCase = true) } ||
-            (req.method == "GET" && req.url.path in READ_ONLY_IMAGES)
+            (req.method == "GET" && req.url.path in READ_ONLY_IMAGES) || isMinecraftMap(req)
+
+    // The Minecraft Map widget's sandboxed frame: the Live Map viewer (its page, state poll and tiles), read-only.
+    // The frame has an opaque origin (no bridge key, no panel storage), so its own requests are cross-origin.
+    private fun isMinecraftMap(req: WebResourceRequest): Boolean =
+        req.method == "GET" && req.url.path?.startsWith(MINECRAFT_MAP) == true
 
     private fun proxy(req: WebResourceRequest): WebResourceResponse {
         val path = req.url.encodedPath!!.removePrefix("/agent")
@@ -186,7 +191,8 @@ class MainActivity : Activity(), SensorEventListener {
         val mime = ct.substringBefore(';').trim()
         val charset = if (ct.contains("charset=")) ct.substringAfter("charset=").trim() else null
         val status = if (r.code in 100..599 && r.code !in 300..399) r.code else 502
-        return WebResourceResponse(mime, charset, status, if (status < 400) "OK" else "Error", NO_STORE, r.body)
+        val headers = if (isMinecraftMap(req)) MINECRAFT_HEADERS else NO_STORE
+        return WebResourceResponse(mime, charset, status, if (status < 400) "OK" else "Error", headers, r.body)
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -491,6 +497,8 @@ class MainActivity : Activity(), SensorEventListener {
         private val NO_STORE = mapOf("Cache-Control" to "no-store")
         private const val PANEL_HEADER = "X-Deskmate-Panel"
         private val READ_ONLY_IMAGES = setOf("/agent/api/art", "/agent/api/procs/icon", "/agent/api/controls/radio-logo", "/agent/api/apps/icon", "/agent/api/discord/img", "/agent/api/shortcuts/icon", "/agent/api/valorant/map")
+        private const val MINECRAFT_MAP = "/agent/api/minecraft/"
+        private val MINECRAFT_HEADERS = NO_STORE + ("Access-Control-Allow-Origin" to "*")
         private fun FORBIDDEN() = WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", NO_STORE, java.io.ByteArrayInputStream(ByteArray(0)))
     }
 }

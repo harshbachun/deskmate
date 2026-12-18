@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Minecraft Map page and widget: the live world map from the Live Map mod for Minecraft (Fabric), with your position and Xaero's Minimap waypoints, relayed by the agent over the phone's USB or Wi-Fi link. See [docs/MINECRAFT.md](docs/MINECRAFT.md).
+
 ## 1.0.2 (2026-11-27)
 
 - VALORANT page built in; turn it off in your pages if you don't play

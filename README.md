@@ -108,6 +108,12 @@ DeskMate talks to the Discord app on your PC. Send your Discord username to whoe
 </details>
 
 <details>
+<summary><b>Can I see my Minecraft map on the phone?</b></summary>
+
+Yes, with the Live Map mod for Minecraft (Fabric). Add the **Minecraft Map** page in the settings, then start the game: the phone shows the live world map, your position and your Xaero's Minimap waypoints over the same USB or Wi-Fi link. Details: [docs/MINECRAFT.md](docs/MINECRAFT.md).
+</details>
+
+<details>
 <summary><b>How do I update?</b></summary>
 
 Download the new DeskmateAgent.exe and open it. Your settings are kept. The next time the phone is plugged in, it gets the matching phone app.

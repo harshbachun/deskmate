@@ -1536,3 +1536,12 @@ body.controls-top .ap-foot { order: -1; margin-bottom: 4px; }
 .key.toggle[data-id="mute"].on { filter: none; }
 .key.toggle[data-id="mute"].on::before { background: #ff0000; box-shadow: 0 0 9px #ff0000; }
 .key.k-cover.toggle[data-id="mute"].on::before { background: #ff0000; box-shadow: 0 0 0 2px rgba(0, 0, 0, .55), 0 0 9px #ff0000; }
+
+/* Minecraft Map (widgets/minecraft.js): the Live Map viewer, edge to edge */
+.w.mc-map { padding: 0; overflow: hidden; background: #0b0f14; }
+.mc-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: #0b0f14; }
+.mc-frame[hidden], .mc-wait[hidden] { display: none; }
+.mc-wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; }
+.mc-wait-icon { font-size: 34px; line-height: 1; }
+.mc-wait-title { font-weight: 600; font-size: 17px; }
+.mc-wait-text { color: var(--muted); font-size: 13px; max-width: 32ch; }

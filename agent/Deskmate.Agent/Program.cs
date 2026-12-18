@@ -880,6 +880,7 @@ app.MapGet("/api/quotas", (QuotaMonitor q) => Results.Json(new { providers = q.S
 app.MapGet("/api/work", (SessionMonitor s, GitHubMonitor gh) => Results.Json(WorkFeed.Build(s, gh)));
 
 app.MapGet("/api/proxy", (string? url, CancellationToken ct) => WidgetFeedProxy.FetchAsync(url, ct));
+app.MapMinecraftMap(); // Minecraft Map widget: the Live Map mod's viewer, relayed from 127.0.0.1:8686
 
 app.MapGet("/api/procs", (ProcessMonitor procs, int? top) =>
 {

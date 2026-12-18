@@ -137,7 +137,7 @@ No. DeskMate has no account and no server of its own: the phone talks only to yo
 
 <br>
 
---
+---
 
 <p align="center">
 <sub>DeskMate is based on <a href="https://github.com/ersinkoc/phonebox">PhoneBox</a> by Ersin Koç · <a href="LICENSE">MIT license</a> · <a href="agent/Deskmate.Agent/THIRD-PARTY-NOTICES.txt">Third-party notices</a> · <a href="BUILDING.md">Build it yourself</a></sub>
